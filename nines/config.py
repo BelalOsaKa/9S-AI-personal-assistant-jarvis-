@@ -1,0 +1,86 @@
+"""Settings, read from the .env file next to the project."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+def _list(name: str, default: str) -> list[str]:
+    return [p.strip().lower() for p in _env(name, default).split(",") if p.strip()]
+
+
+@dataclass
+class ProviderSettings:
+    name: str
+    base_url: str
+    api_key: str
+    model: str
+    enabled: bool
+
+
+@dataclass
+class Settings:
+    providers: dict[str, ProviderSettings] = field(default_factory=dict)
+    smart_order: list[str] = field(default_factory=list)
+    fast_order: list[str] = field(default_factory=list)
+    default_mode: str = "smart"
+    owner_name: str = ""
+    timezone: str = "UTC"
+    web_token: str = ""
+    host: str = "127.0.0.1"
+    port: int = 8909
+    telegram_token: str = ""
+    telegram_owner_id: str = ""
+    data_dir: Path = ROOT / "data"
+    docs_dirs: list[Path] = field(default_factory=list)
+    docs_semantic: bool = True
+
+
+def load_settings() -> Settings:
+    def provider(name: str, url: str, key_var: str | None, model_var: str, model: str) -> ProviderSettings:
+        key = _env(key_var) if key_var else ""
+        enabled = bool(key) if key_var else _env("OLLAMA_ENABLED", "0") in ("1", "true", "yes")
+        return ProviderSettings(name, url.rstrip("/"), key, _env(model_var, model), enabled)
+
+    providers = {
+        "gemini": provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+                           "GEMINI_API_KEY", "GEMINI_MODEL", "gemini-flash-latest"),
+        "groq": provider("groq", "https://api.groq.com/openai/v1",
+                         "GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-120b"),
+        "cerebras": provider("cerebras", "https://api.cerebras.ai/v1",
+                             "CEREBRAS_API_KEY", "CEREBRAS_MODEL", "gpt-oss-120b"),
+        "openrouter": provider("openrouter", "https://openrouter.ai/api/v1",
+                               "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "openrouter/free"),
+        "ollama": provider("ollama", _env("OLLAMA_URL", "http://localhost:11434/v1"),
+                           None, "OLLAMA_MODEL", "qwen3:4b"),
+    }
+    mode = _env("DEFAULT_MODE", "smart").lower()
+    return Settings(
+        providers=providers,
+        smart_order=_list("SMART_ORDER", "gemini,openrouter,groq,cerebras,ollama"),
+        fast_order=_list("FAST_ORDER", "groq,cerebras,gemini,openrouter,ollama"),
+        default_mode=mode if mode in ("smart", "fast") else "smart",
+        owner_name=_env("OWNER_NAME"),
+        timezone=_env("TIMEZONE", "UTC") or "UTC",
+        web_token=_env("WEB_TOKEN"),
+        host=_env("HOST", "127.0.0.1"),
+        port=int(_env("PORT", "8909") or 8909),
+        telegram_token=_env("TELEGRAM_BOT_TOKEN"),
+        telegram_owner_id=_env("TELEGRAM_OWNER_ID"),
+        data_dir=Path(_env("DATA_DIR") or ROOT / "data"),
+        # The project's own "documents" folder, plus any folders you list in DOCS_DIRS.
+        docs_dirs=[ROOT / "documents",
+                   *(Path(d.strip().strip('"')) for d in _env("DOCS_DIRS").split(";") if d.strip())],
+        docs_semantic=_env("DOCS_SEMANTIC", "1").lower() in ("1", "true", "yes"),
+    )

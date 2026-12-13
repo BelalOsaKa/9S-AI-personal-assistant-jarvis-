@@ -1,0 +1,196 @@
+"""Tests for 9S's core. They use fake AI providers, so no API keys are needed."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from nines.agent import Agent
+from nines.config import ProviderSettings, Settings
+from nines.llm import Router
+from nines.memory import Memory
+from nines.telegram_bot import split_message
+from nines.tools import Toolbox, _is_public_host
+from nines.web import create_app
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def provider(name, enabled=True):
+    return ProviderSettings(name, f"https://{name}.test/v1", "key", f"{name}-model", enabled)
+
+
+def completion(content="", tool_calls=None):
+    msg = {"role": "assistant", "content": content}
+    if tool_calls:
+        msg["tool_calls"] = tool_calls
+    return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+
+def make_settings(tmp_path: Path, **kw) -> Settings:
+    return Settings(
+        providers={"gemini": provider("gemini"), "groq": provider("groq")},
+        smart_order=["gemini", "groq"], fast_order=["groq", "gemini"],
+        timezone="Africa/Cairo", data_dir=tmp_path, **kw)
+
+
+def make_agent(tmp_path, handler, **kw):
+    settings = make_settings(tmp_path, **kw)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    router = Router(settings.providers, settings.smart_order, settings.fast_order, client=client)
+    memory = Memory(tmp_path / "9s.db")
+    return Agent(settings, router, memory, Toolbox(memory, settings.timezone))
+
+
+# ---------- memory ----------
+
+def test_memory_facts_and_arabic_search(tmp_path):
+    mem = Memory(tmp_path / "m.db")
+    fid = mem.add_fact("امتحان الفيزياء يوم الأحد")
+    assert mem.add_fact("امتحان الفيزياء يوم الأحد") == fid  # no duplicates
+    mem.add_fact("Likes coffee without sugar")
+    # Search with diacritics still finds the plain text.
+    assert [f["id"] for f in mem.search_facts("الفِيزْيَاء")] == [fid]
+    assert mem.search_facts("coffee")[0]["text"] == "Likes coffee without sugar"
+    assert mem.delete_fact(fid) and not mem.search_facts("الفيزياء")
+
+
+def test_memory_reset_keeps_history_searchable(tmp_path):
+    mem = Memory(tmp_path / "m.db")
+    mem.add_message("main", "user", "my project is called Atlas")
+    assert len(mem.recent("main")) == 1
+    mem.reset("main")
+    assert mem.recent("main") == []
+    assert mem.search_messages("Atlas")[0]["content"] == "my project is called Atlas"
+    assert mem.search_messages("!!!") == []  # punctuation-only query is safe
+
+
+# ---------- router ----------
+
+def test_router_falls_back_when_rate_limited(tmp_path):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        if request.url.host == "gemini.test":
+            return httpx.Response(429, headers={"retry-after": "30"})
+        return completion("hello from groq")
+
+    settings = make_settings(tmp_path)
+    router = Router(settings.providers, settings.smart_order, settings.fast_order,
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    reply = run(router.chat([{"role": "user", "content": "hi"}]))
+    assert reply.provider == "groq" and reply.content == "hello from groq"
+    # Gemini is now cooling down, so the next call goes straight to Groq.
+    run(router.chat([{"role": "user", "content": "hi"}]))
+    assert calls == ["gemini.test", "groq.test", "groq.test"]
+
+
+def test_router_fast_mode_order_and_no_keys(tmp_path):
+    def handler(request):
+        return completion(f"<think>hmm</think>answer from {request.url.host}")
+
+    settings = make_settings(tmp_path)
+    router = Router(settings.providers, settings.smart_order, settings.fast_order,
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    reply = run(router.chat([{"role": "user", "content": "hi"}], mode="fast"))
+    assert reply.content == "answer from groq.test"  # thinking tags removed
+
+    empty = Router({"gemini": provider("gemini", enabled=False)}, ["gemini"], ["gemini"],
+                   client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    try:
+        run(empty.chat([{"role": "user", "content": "hi"}]))
+        raise AssertionError("expected an error")
+    except Exception as exc:
+        assert "No AI provider" in str(exc)
+
+
+# ---------- agent ----------
+
+def test_agent_uses_tool_then_answers(tmp_path):
+    requests = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return completion("", [{"id": "c1", "type": "function", "function": {
+                "name": "remember", "arguments": json.dumps({"fact": "Owner studies engineering"})}}])
+        if len(requests) == 2:
+            assert body["messages"][-1] == {"role": "tool", "tool_call_id": "c1",
+                                            "content": "Saved as fact #1."}
+            return completion("تمام، حفظت إنك بتدرس هندسة.")
+        return completion("أهلاً")
+
+    agent = make_agent(tmp_path, handler)
+    answer = run(agent.reply("أنا بدرس هندسة"))
+    assert answer.text == "تمام، حفظت إنك بتدرس هندسة."
+    assert answer.tools_used == ["remember"] and answer.provider == "gemini"
+    assert agent.memory.facts()[0]["text"] == "Owner studies engineering"
+    # The saved fact appears in the system prompt next time.
+    run(agent.reply("hi"))
+    assert "#1: Owner studies engineering" in requests[-1]["messages"][0]["content"]
+    # History contains only user/assistant text, not tool chatter.
+    assert [m["role"] for m in agent.memory.recent("main")] == ["user", "assistant"] * 2
+
+
+def test_agent_commands(tmp_path):
+    agent = make_agent(tmp_path, lambda r: completion("ok"))
+    assert "/fast" in run(agent.reply("/help")).text
+    assert run(agent.reply("/facts")).text == "I haven't saved any facts yet."
+    assert run(agent.reply("/fast hi")).provider == "groq"
+
+
+def test_agent_reports_provider_failure(tmp_path):
+    agent = make_agent(tmp_path, lambda r: httpx.Response(500, text="boom"))
+    answer = run(agent.reply("hello"))
+    assert "couldn't reach any AI provider" in answer.text
+    assert agent.memory.recent("main") == []
+
+
+# ---------- tools ----------
+
+def test_tool_errors_do_not_crash(tmp_path):
+    tools = Toolbox(Memory(tmp_path / "m.db"))
+    assert "unknown tool" in run(tools.run("nope", "{}"))
+    assert "bad arguments" in run(tools.run("remember", "not json"))
+    assert "wrong arguments" in run(tools.run("remember", '{"x": 1}'))
+
+
+def test_read_webpage_blocks_private_addresses(tmp_path):
+    tools = Toolbox(Memory(tmp_path / "m.db"))
+    assert not _is_public_host("127.0.0.1")
+    assert not _is_public_host("169.254.169.254")  # cloud metadata
+    assert "private or local" in run(tools.read_webpage("http://localhost:8909/api/history"))
+    assert "only http" in run(tools.read_webpage("file:///etc/passwd"))
+
+
+def test_split_message():
+    parts = split_message("a" * 9000)
+    assert [len(p) for p in parts] == [4000, 4000, 1000]
+    assert split_message("short") == ["short"]
+
+
+# ---------- web ----------
+
+def test_web_requires_token(tmp_path):
+    agent = make_agent(tmp_path, lambda r: completion("hi there"), web_token="s3cret")
+    app = create_app(agent.settings, agent=agent, start_telegram=False)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.post("/api/chat", json={"message": "hi"}).status_code == 401
+        ok = client.post("/api/chat", json={"message": "hi"},
+                         headers={"Authorization": "Bearer s3cret"})
+        assert ok.status_code == 200 and ok.json()["reply"] == "hi there"
+
+
+def test_web_without_token_refuses_proxied_requests(tmp_path):
+    agent = make_agent(tmp_path, lambda r: completion("hi"))
+    app = create_app(agent.settings, agent=agent, start_telegram=False)
+    with TestClient(app, client=("127.0.0.1", 5000)) as client:
+        assert client.get("/api/status").status_code == 200
+        assert client.get("/api/status", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 403
