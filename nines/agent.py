@@ -93,7 +93,7 @@ class Agent:
             return Answer("Write something after the command.")
 
         now = await self.tools.get_datetime()
-        system = build_system_prompt(now, self.memory.facts(), self.settings.owner_name)
+        system = build_system_prompt(now, self.memory.facts(), self.settings.owner_name, text)
         messages = [{"role": "system", "content": system},
                     *self.memory.recent(CONVERSATION, HISTORY),
                     {"role": "user", "content": text}]

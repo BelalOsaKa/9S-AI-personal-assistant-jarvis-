@@ -111,6 +111,7 @@ class TelegramBot:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs URLs, and Telegram's contain the token
     agent = Agent.create()
     if not agent.settings.telegram_token:
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in the .env file first.")

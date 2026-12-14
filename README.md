@@ -55,7 +55,11 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Paste your keys after the `=` signs and save. **Never share or upload `.env`.**
+Paste your keys after the `=` signs in `.env` and save. **Never share or upload `.env`**, and never put
+keys in `.env.example`: git tracks that file, so they could end up on GitHub.
+
+Free Gemini models are often overloaded. `GEMINI_MODEL` lists several; if one is slow or at its limit,
+9S uses the next. A second provider (Groq is quick to set up) makes 9S more reliable still.
 
 (The Python environment `.venv` is already created. On a new machine:
 `python -m venv .venv` then `.venv\Scripts\python -m pip install -r requirements.txt`.)

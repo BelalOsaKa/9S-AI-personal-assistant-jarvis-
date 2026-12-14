@@ -89,6 +89,7 @@ def main() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs URLs, and Telegram's contain the token
     settings = load_settings()
     if settings.host not in LOCAL_HOSTS and not settings.web_token:
         log.warning("HOST is %s but WEB_TOKEN is empty: other devices will be refused.", settings.host)

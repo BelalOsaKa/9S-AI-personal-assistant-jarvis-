@@ -6,6 +6,7 @@ small client covers Gemini, Groq, Cerebras, OpenRouter and Ollama.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -17,6 +18,9 @@ from .config import ProviderSettings
 
 log = logging.getLogger("nines.llm")
 
+SLOW_SECONDS = 20  # give up on a stuck model after this long, if another one can answer
+REST_SECONDS = 600  # how long to skip a model that is overloaded or gone
+
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
@@ -24,8 +28,10 @@ class LLMError(Exception):
     pass
 
 
-class RateLimited(LLMError):
-    def __init__(self, message: str, retry_after: float = 60.0):
+class Unavailable(LLMError):
+    """Don't try this model again for `retry_after` seconds."""
+
+    def __init__(self, message: str, retry_after: float):
         super().__init__(message)
         self.retry_after = retry_after
 
@@ -38,11 +44,7 @@ class Reply:
     model: str
 
     def as_message(self) -> dict:
-        """The assistant message to put back in the conversation.
-
-        Only standard fields are kept, so the next request can go to a
-        different provider without being rejected for unknown fields.
-        """
+        """The assistant message to put back in the conversation."""
         msg: dict = {"role": "assistant", "content": self.content or ""}
         if self.tool_calls:
             msg["tool_calls"] = self.tool_calls
@@ -53,12 +55,34 @@ def strip_thinking(text: str) -> str:
     return _THINK.sub("", text or "").strip()
 
 
+def _adapt(messages: list[dict], gemini: bool) -> list[dict]:
+    """Gemini signs its tool requests ("extra_content") and refuses to continue without
+    the signature; other providers don't know that field. A request may switch provider
+    half way, so add or remove it as needed."""
+    out = []
+    for msg in messages:
+        if msg.get("tool_calls"):
+            calls = []
+            for call in msg["tool_calls"]:
+                call = dict(call)
+                signature = call.pop("extra_content", None)
+                if gemini:
+                    call["extra_content"] = signature or {
+                        "google": {"thought_signature": "skip_thought_signature_validator"}}
+                calls.append(call)
+            msg = {**msg, "tool_calls": calls}
+        out.append(msg)
+    return out
+
+
 class Provider:
-    def __init__(self, settings: ProviderSettings):
+    """One model at one provider."""
+
+    def __init__(self, settings: ProviderSettings, model: str):
         self.name = settings.name
         self.base_url = settings.base_url
         self.api_key = settings.api_key
-        self.model = settings.model
+        self.model = model
         self.enabled = settings.enabled
         self.cooldown_until = 0.0
 
@@ -67,26 +91,35 @@ class Provider:
         return self.enabled and time.monotonic() >= self.cooldown_until
 
     async def chat(self, client: httpx.AsyncClient, messages: list[dict],
-                   tools: list[dict] | None) -> Reply:
+                   tools: list[dict] | None, timeout: float) -> Reply:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        payload: dict = {"model": self.model, "messages": messages}
+        payload: dict = {"model": self.model, "messages": _adapt(messages, self.name == "gemini")}
         if tools:
             payload["tools"] = tools
-        timeout = 180.0 if self.name == "ollama" else 90.0
-        resp = await client.post(f"{self.base_url}/chat/completions",
-                                 json=payload, headers=headers, timeout=timeout)
+        label = f"{self.name} ({self.model})"
+        try:
+            # wait_for limits the whole request; httpx alone only limits each pause in it.
+            resp = await asyncio.wait_for(client.post(
+                f"{self.base_url}/chat/completions", json=payload, headers=headers,
+                timeout=timeout), timeout)
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise Unavailable(f"{label}: too slow", REST_SECONDS) from exc
         if resp.status_code == 429:
-            retry = resp.headers.get("retry-after", "")
-            raise RateLimited(f"{self.name}: rate limited",
-                              float(retry) if retry.replace(".", "", 1).isdigit() else 60.0)
+            # Others say how long to wait in a header, Gemini says it in the text.
+            wait = (re.match(r"([\d.]+)$", resp.headers.get("retry-after", ""))
+                    or re.search(r'"retryDelay":\s*"([\d.]+)s"', resp.text))
+            raise Unavailable(f"{label}: free limit reached", float(wait.group(1)) if wait else 60.0)
         if resp.status_code >= 400:
-            raise LLMError(f"{self.name}: HTTP {resp.status_code}: {resp.text[:300]}")
+            error = f"{label}: HTTP {resp.status_code}: {' '.join(resp.text.split())[:300]}"
+            if resp.status_code == 404 or resp.status_code >= 500:
+                raise Unavailable(error, REST_SECONDS)
+            raise LLMError(error)
         try:
             msg = resp.json()["choices"][0]["message"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise LLMError(f"{self.name}: unexpected response: {resp.text[:300]}") from exc
+            raise LLMError(f"{label}: unexpected response: {resp.text[:300]}") from exc
         calls = []
         for call in msg.get("tool_calls") or []:
             fn = call.get("function") or {}
@@ -95,39 +128,49 @@ class Provider:
                 "type": "function",
                 "function": {"name": fn.get("name", ""), "arguments": fn.get("arguments") or "{}"},
             })
+            if call.get("extra_content"):
+                calls[-1]["extra_content"] = call["extra_content"]
         return Reply(strip_thinking(msg.get("content") or ""), calls, self.name, self.model)
 
 
 class Router:
-    """Tries providers in order for the chosen mode until one answers."""
+    """Tries models in order for the chosen mode until one answers.
+
+    A provider can have several models, smartest first. Fast mode starts from the last.
+    """
 
     def __init__(self, providers: dict[str, ProviderSettings], smart_order: list[str],
                  fast_order: list[str], client: httpx.AsyncClient | None = None):
-        self.providers = {name: Provider(s) for name, s in providers.items()}
+        self.providers = {
+            name: [Provider(s, m.strip()) for m in s.model.split(",") if m.strip()]
+            for name, s in providers.items()}
         self.orders = {"smart": smart_order, "fast": fast_order}
         self.client = client or httpx.AsyncClient()
 
     def available(self) -> list[str]:
-        return [n for n, p in self.providers.items() if p.enabled]
+        return [n for n, models in self.providers.items() if any(p.enabled for p in models)]
 
     async def chat(self, messages: list[dict], tools: list[dict] | None = None,
                    mode: str = "smart") -> Reply:
+        models = [p for name in self.orders.get(mode, self.orders["smart"])
+                  for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1] if p.enabled]
+        if not models:
+            raise LLMError("No AI provider is set up. Add at least one API key to the .env file.")
+        # If every model is resting, try them anyway: better than not answering.
+        models = [p for p in models if p.ready] or models
         errors: list[str] = []
-        for name in self.orders.get(mode, self.orders["smart"]):
-            provider = self.providers.get(name)
-            if provider is None or not provider.ready:
-                continue
+        for i, provider in enumerate(models):
+            last = i == len(models) - 1
+            timeout = 180.0 if provider.name == "ollama" else 90.0 if last else SLOW_SECONDS
             try:
-                return await provider.chat(self.client, messages, tools)
-            except RateLimited as exc:
+                return await provider.chat(self.client, messages, tools, timeout)
+            except Unavailable as exc:
                 provider.cooldown_until = time.monotonic() + exc.retry_after
                 errors.append(str(exc))
             except (LLMError, httpx.HTTPError) as exc:
                 provider.cooldown_until = time.monotonic() + 15
-                errors.append(str(exc) or f"{name}: {type(exc).__name__}")
-            log.warning("provider failed, trying next: %s", errors[-1])
-        if not errors:
-            raise LLMError("No AI provider is set up. Add at least one API key to the .env file.")
+                errors.append(str(exc) or f"{provider.name}: {type(exc).__name__}")
+            log.warning("model failed, trying next: %s", errors[-1])
         raise LLMError("All AI providers failed: " + " | ".join(errors))
 
     async def aclose(self) -> None:

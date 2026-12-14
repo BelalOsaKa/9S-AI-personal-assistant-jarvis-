@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -9,8 +10,9 @@ from fastapi.testclient import TestClient
 
 from nines.agent import Agent
 from nines.config import ProviderSettings, Settings
-from nines.llm import Router
+from nines.llm import Router, _adapt
 from nines.memory import Memory
+from nines.persona import detect_language
 from nines.telegram_bot import split_message
 from nines.tools import Toolbox, _is_public_host
 from nines.web import create_app
@@ -109,7 +111,70 @@ def test_router_fast_mode_order_and_no_keys(tmp_path):
         assert "No AI provider" in str(exc)
 
 
+def test_overloaded_model_falls_back_to_the_next_model_and_rests(tmp_path):
+    used = []
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        used.append(model)
+        return httpx.Response(503, text="overloaded") if model == "big" else completion("hi")
+
+    one = ProviderSettings("gemini", "https://gemini.test/v1", "key", "big, small", True)
+    router = Router({"gemini": one}, ["gemini"], ["gemini"],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    ask = [{"role": "user", "content": "hi"}]
+    assert run(router.chat(ask)).model == "small"
+    run(router.chat(ask))
+    assert used == ["big", "small", "small"]
+
+
+def test_resting_models_are_tried_rather_than_giving_up(tmp_path):
+    replies = [httpx.Response(503, text="overloaded"), completion("back again")]
+    router = Router({"groq": provider("groq")}, ["groq"], ["groq"],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: replies.pop(0))))
+    ask = [{"role": "user", "content": "hi"}]
+    try:
+        run(router.chat(ask))
+        raise AssertionError("expected an error")
+    except Exception as exc:
+        assert "overloaded" in str(exc)
+    assert run(router.chat(ask)).content == "back again"
+
+
+def test_gemini_signature_is_sent_back_only_to_gemini():
+    signed = {"id": "1", "type": "function", "function": {"name": "x", "arguments": "{}"},
+              "extra_content": {"google": {"thought_signature": "abc"}}}
+    unsigned = {k: v for k, v in signed.items() if k != "extra_content"}
+
+    def sent(call, gemini):
+        return _adapt([{"role": "assistant", "content": "", "tool_calls": [call]}], gemini)[0]["tool_calls"][0]
+
+    assert sent(signed, True) == signed
+    assert sent(signed, False) == unsigned
+    assert "extra_content" in sent(unsigned, True)  # the request began at another provider
+    assert "extra_content" in signed  # the original is untouched
+
+
+def test_gemini_retry_delay_is_read_from_the_error_text(tmp_path):
+    limited = httpx.Response(429, text='[{"error": {"details": [{"retryDelay": "34s"}]}}]')
+    router = Router({"gemini": provider("gemini")}, ["gemini"], ["gemini"],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: limited)))
+    try:
+        run(router.chat([{"role": "user", "content": "hi"}]))
+    except Exception as exc:
+        assert "free limit reached" in str(exc)
+    rest = router.providers["gemini"][0].cooldown_until - time.monotonic()
+    assert 30 < rest <= 34
+
+
 # ---------- agent ----------
+
+def test_detect_language():
+    assert detect_language("ازيك يا 9S؟") == "Arabic"
+    assert detect_language("What do you know about me?") == "English"
+    assert detect_language("لخص ملف thermo.pdf من فضلك") == "Arabic"
+    assert detect_language("123 👍") == "the same language as before"
+
 
 def test_agent_uses_tool_then_answers(tmp_path):
     requests = []

@@ -20,7 +20,7 @@ from .memory import Memory
 ToolFn = Callable[..., Awaitable[str]]
 
 MAX_PAGE_CHARS = 8000
-SEARCH_BACKENDS = ("google", "bing", "yahoo", "duckduckgo", "brave")
+SEARCH_BACKENDS = ("yahoo", "duckduckgo", "startpage", "mojeek", "brave")
 
 
 def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:

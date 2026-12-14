@@ -55,7 +55,8 @@ def load_settings() -> Settings:
 
     providers = {
         "gemini": provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
-                           "GEMINI_API_KEY", "GEMINI_MODEL", "gemini-flash-latest"),
+                           "GEMINI_API_KEY", "GEMINI_MODEL",
+                           "gemini-flash-latest,gemini-flash-lite-latest,gemini-3.1-flash-lite"),
         "groq": provider("groq", "https://api.groq.com/openai/v1",
                          "GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-120b"),
         "cerebras": provider("cerebras", "https://api.cerebras.ai/v1",
