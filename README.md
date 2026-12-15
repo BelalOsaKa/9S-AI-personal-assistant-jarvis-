@@ -3,15 +3,15 @@
 9S is your own assistant, built from scratch in Python. It talks Arabic and English,
 searches the internet, remembers what you tell it, and is free to run.
 
-**So far:** the brain, memory, web search, your documents, a web app you can install
-on your phone or PC, and a Telegram bot.
+**So far:** the brain, memory, web search, your documents, reminders, Google Calendar, Gmail, a safety layer,
+a Windows app, a web page and a Telegram bot.
 
 ## How it works
 
 ```
- Telegram ─┐
- Web app  ─┼──► agent.py  (thinks, uses tools, answers)
- Terminal ─┘        │
+ Apps, web ─┐
+ Telegram  ─┼──► agent.py  (thinks, uses tools, answers)
+ Terminal  ─┘        │
           ┌─────────┼──────────────┐
        llm.py    tools.py       memory.py
    free AI APIs  web search,    SQLite file:
@@ -24,13 +24,18 @@ on your phone or PC, and a Telegram bot.
 | `nines/llm.py` | Talks to Gemini, Groq, Cerebras, OpenRouter, Ollama. If one fails or hits its free limit, it moves on to the next. |
 | `nines/agent.py` | The thinking loop: builds context, asks the AI, runs tools, answers. Commands like `/fast`. |
 | `nines/memory.py` | Long-term memory in `data/9s.db`. Arabic search ignores diacritics. |
-| `nines/tools.py` | Tools 9S can use: `web_search`, `read_webpage`, `remember`, `forget`, `search_memory`, `get_datetime`. |
+| `nines/tools.py` | Tools 9S can use: `web_search`, `read_webpage`, `remember`, `forget`, `search_memory`, `get_datetime`, reminders and documents. |
+| `nines/safety.py` | Hides secrets from the AI, asks you before risky actions, keeps the action log. |
+| `nines/google.py` | Reads Google Calendar and Gmail, and sends email after your yes. |
+| `nines/briefing.py` | The morning briefing. |
+| `nines/reminders.py` | Saves reminders and delivers them when they are due. |
 | `nines/documents.py` | Searchable index of your files, by words and by meaning. Kept in `data/docs.db`. |
 | `nines/readers.py`, `nines/pdf_text.py` | Read PDF, Word, PowerPoint and text files, with correct Arabic order. |
 | `nines/persona.py` | 9S's personality and rules (edit this to change how it talks). |
 | `nines/web.py` | Web app + API. Also starts the Telegram bot. |
 | `nines/telegram_bot.py` | Telegram bot that only answers you. |
-| `nines/static/` | The web app page (installable as an app). |
+| `nines/static/` | The web page. |
+| `app/` | The Windows app, later also Android and Linux (Flutter). |
 
 ## 1. Get free AI keys (you need at least one)
 
@@ -66,13 +71,35 @@ Free Gemini models are often overloaded. `GEMINI_MODEL` lists several; if one is
 
 ## 3. Run
 
-Web app + Telegram bot:
+### The Windows app
+
+Install it once, and again after an update:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File app\install-windows.ps1
+```
+
+Then open **9S** from the Start menu. It starts everything by itself, Telegram bot included, so you don't need a
+terminal.
+
+- Closing the window keeps 9S next to the clock, so reminders still pop up. To stop it, right-click the icon and
+  choose **Quit**.
+- Settings → **Start with Windows** starts it quietly when you sign in.
+- The same chat shows up in the app, the web page and Telegram.
+- If it says 9S didn't start, the reason is in `data\9s.log`.
+- Keep this folder: the app runs 9S from here. If you move it, change *9S folder* in Settings.
+
+To build the app yourself: `cd app`, then `flutter build windows` (needs Flutter and the Visual Studio C++ build tools).
+
+### Without the app
+
+Web page + Telegram bot:
 
 ```powershell
 .venv\Scripts\python -m nines
 ```
 
-Then open http://localhost:8909. In Chrome or Edge you can install it as an app (⊕ icon in the address bar).
+Then open http://localhost:8909.
 
 Chat in the terminal instead:
 
@@ -84,8 +111,9 @@ Chat in the terminal instead:
 
 1. In Telegram, message **@BotFather**, send `/newbot`, pick a name (e.g. *9S*) and copy the token.
 2. Put it in `.env` as `TELEGRAM_BOT_TOKEN=...` and start 9S.
-3. Message your bot. It replies with your Telegram id.
-4. Put that in `.env` as `TELEGRAM_OWNER_ID=...` and restart. Now 9S answers only you.
+3. Put your own Telegram username in `.env` as `TELEGRAM_OWNER_ID=@yourname` and start 9S again.
+4. Send your bot any message. That links your account: from then on it answers only you, and can send you
+   reminders. (No username? Leave it empty, message the bot, and it tells you the number to put there.)
 
 ## 5. Your documents
 
@@ -104,6 +132,64 @@ Then ask things like *"what does my physics lecture say about entropy?"* or *"ل
 - Scanned PDFs (photos of pages) have no text, so 9S can't read them yet. `/docs` lists them.
 - Old `.doc` and `.ppt` files: save them as `.docx` / `.pptx` first.
 
+## 6. Reminders
+
+Just ask: *"remind me tomorrow at 8 pm to study physics"*, *"فكرني كل يوم الساعة ١٠ آخد الدواء"*,
+*"move it to 9"*, *"cancel it"*. They can repeat daily or weekly.
+
+- The line starting with **▸ ⏰** is written by 9S's code, not by the AI. If it's there, the reminder is saved.
+  If it's missing, nothing was set, whatever the AI says. When the AI promises a reminder without setting it, 9S sends it
+  back to do so, and warns you if it still didn't.
+- They arrive in the Windows app as notifications, on Telegram, and in the open web page (press **Turn on alerts**).
+- **9S must be running.** If it was off, you get the reminder late, when it starts again.
+- Times use `TIMEZONE` in `.env`.
+
+## 7. Safety
+
+These rules are in the code (`nines/safety.py`), so they don't depend on the AI behaving well.
+
+- **Secrets are hidden** before any text goes to an AI, and from the saved chat: passwords, card numbers,
+  login codes, API keys, Egyptian national ID numbers, and the keys in your `.env`. It can miss some, such as a
+  password that is an ordinary word ("my password is sunshine"), so still avoid sending secrets.
+- **Risky actions wait for your "yes"** (or «نعم»). Today that is deleting a fact, and saving a fact while 9S is
+  reading a web page, file or email, and sending an email (you see the full text first). Any other message cancels it.
+- **Text from pages and files is marked as untrusted**, and 9S only opens links that came from you or a search.
+- **`/log`** shows the last things 9S did.
+
+## 8. Google Calendar and Gmail
+
+Both are optional, and you put the two secrets in `.env` yourself. Use a personal Google account: schools often
+block these two features.
+
+> **Privacy:** to answer about your mail or calendar, 9S sends the parts it needs to the free AI provider, which may
+> use them to improve its models. Login codes, passwords and links are removed first, the rest is not. If that
+> isn't OK for your mail, connect only the calendar.
+
+**Calendar** (9S can read it, not change it)
+
+1. On a computer, open [Google Calendar settings](https://calendar.google.com/calendar/r/settings) and click your calendar
+   on the left.
+2. Under *Integrate calendar*, copy the **Secret address in iCal format**.
+3. Put it in `.env` as `GOOGLE_CALENDAR_ICS=...`. Anyone with this link can read your calendar, so never share it.
+
+When you ask 9S to add an event, it gives you a link with everything filled in, and you press Save.
+
+**Gmail**
+
+1. Turn on [2-Step Verification](https://myaccount.google.com/signinoptions/twosv) for your Google account.
+2. Create an app password called *9S* at https://myaccount.google.com/apppasswords
+3. Put both in `.env`: `GMAIL_ADDRESS=...` and `GMAIL_APP_PASSWORD=...` (the 16 letters, not your normal password).
+
+An app password opens your whole mailbox, so keep it only in `.env`. You can delete it on the same page at any
+time, which cuts 9S off at once. 9S never deletes, moves or marks your mail.
+
+Then restart 9S and ask: *"عندي ايه بكرة؟"*, *"any important emails today?"*, *"reply to Ahmed that I'll be late"*.
+
+## 9. Morning briefing
+
+With Calendar or Gmail connected, 9S sends you your day every morning: events, reminders and emails that need
+attention. Set the time with `BRIEFING_TIME=08:00` in `.env` (empty = off), or type `/briefing` at any time.
+
 ## Commands (web, Telegram, terminal)
 
 | Command | |
@@ -111,13 +197,16 @@ Then ask things like *"what does my physics lecture say about entropy?"* or *"ل
 | `/fast <message>` | Quick answer from the fastest model |
 | `/smart <message>` | Careful answer from the smartest model |
 | `/facts` | What 9S remembers about you |
+| `/briefing` | Your day: events, reminders, new emails |
+| `/reminders` | What 9S will remind you about |
+| `/log` | What 9S did recently |
 | `/docs` | Which documents 9S can search, and any it couldn't read |
 | `/index` | Check your folders for new documents now |
 | `/reset` | Fresh conversation (facts are kept) |
 | `/help` | Help |
 
 Tell 9S things like *"my exam is on Sunday"* or *"I prefer short answers"*, and it saves them as facts.
-Ask it to forget a wrong fact and it deletes it.
+Ask it to forget a wrong fact and it deletes it after you confirm.
 
 ## Tests
 
@@ -125,11 +214,43 @@ Ask it to forget a wrong fact and it deletes it.
 .venv\Scripts\python -m pytest -q
 ```
 
+The app's tests: `cd app`, then `flutter test`.
+
+## Talking to 9S
+
+In the Windows app, press **Ctrl+Alt+9** anywhere, or the microphone in the chat, and talk in Arabic or English.
+9S notices when you stop, answers out loud, and listens again if it asked you something. Press the shortcut
+again to interrupt it. With music or people talking nearby it can't tell when you stop, so press the shortcut then too.
+
+To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name the English way, "nine ess".
+
+- The shortcut is the reliable way. The name is sometimes missed, mostly from far away or with background sound.
+- Listening for the name happens on your computer. After that, or after the shortcut, what you say is sent to Google
+  or Groq to become text, so don't say passwords. If the name wasn't really said, 9S ignores the text.
+- Risky actions still need your yes, and 9S never starts listening for that yes by itself.
+- It uses the Arabic and English voices that are installed in Windows.
+
 ## Roadmap
+
+![9S roadmap](docs/roadmap.png)
 
 - [x] **Phase 1:** brain with free-AI fallback, memory, web search, web app, Telegram
 - [x] **Phase 2:** your documents — university files and notes, Arabic and English
-- [ ] **Phase 3:** Gmail and Calendar, then reminders and a daily briefing
-- [ ] **Phase 4:** move to a free always-on server (Oracle Cloud Always Free) with HTTPS
-- [ ] **Phase 5:** WhatsApp (own number, texts + voice notes) and voice ("Hey 9S")
-- [ ] **Phase 6:** laptop helper app so 9S can open apps and manage files, with your approval
+- [x] **Phase 3a:** safety layer and reminders
+- [x] **Phase 3b:** Google Calendar, Gmail and the morning briefing
+- [x] **Phase 4a: the Windows app** (`app/`)
+
+**Finish the desktop first:**
+
+- [ ] **Phase 5: voice.** Say "9S" and talk in Arabic or English, and it answers out loud
+- [ ] **Phase 6: computer control.** Open apps and websites, find and manage files, volume, media, screenshots.
+  Risky actions wait for your yes
+- [ ] **Phase 7: always at hand.** A shortcut that opens a small 9S over any window, and questions about what is on
+  the screen
+- [ ] **Phase 8: acts by itself.** Tasks with several steps, routines, and useful warnings before you ask
+
+**Only after the desktop is finished:**
+
+- [ ] Always-on server (Oracle Cloud Always Free) with HTTPS, so 9S works when the laptop is off
+- [ ] Android and Linux apps from the same Flutter project, sharing chats, memory and reminders
+- [ ] WhatsApp (own number, texts and voice notes)

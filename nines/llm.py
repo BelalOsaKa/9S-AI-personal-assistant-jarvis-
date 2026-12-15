@@ -15,10 +15,12 @@ from dataclasses import dataclass
 import httpx
 
 from .config import ProviderSettings
+from .safety import Redactor
 
 log = logging.getLogger("nines.llm")
 
 SLOW_SECONDS = 20  # give up on a stuck model after this long, if another one can answer
+SLOW_SPOKEN_SECONDS = 7  # the same when someone is waiting to hear the answer
 REST_SECONDS = 600  # how long to skip a model that is overloaded or gone
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -34,6 +36,19 @@ class Unavailable(LLMError):
     def __init__(self, message: str, retry_after: float):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class Blocked(LLMError):
+    """The AI's own filter refused this message. The model itself is fine."""
+
+
+class AllFailed(LLMError):
+    """No model answered. `reason` is short enough to show in the chat; the log has the rest."""
+
+    def __init__(self, errors: list[LLMError]):
+        super().__init__("All AI providers failed: " + " | ".join(map(str, errors)))
+        self.blocked = any(isinstance(e, Blocked) for e in errors)
+        self.reason = "\n".join("- " + ": ".join(str(e).split(": ")[:2]) for e in errors)
 
 
 @dataclass
@@ -105,7 +120,8 @@ class Provider:
                 f"{self.base_url}/chat/completions", json=payload, headers=headers,
                 timeout=timeout), timeout)
         except (TimeoutError, httpx.TimeoutException) as exc:
-            raise Unavailable(f"{label}: too slow", REST_SECONDS) from exc
+            # Too slow to talk with can still be fine for typing, so that is a short rest.
+            raise Unavailable(f"{label}: too slow", REST_SECONDS if timeout >= SLOW_SECONDS else 60) from exc
         if resp.status_code == 429:
             # Others say how long to wait in a header, Gemini says it in the text.
             wait = (re.match(r"([\d.]+)$", resp.headers.get("retry-after", ""))
@@ -117,7 +133,10 @@ class Provider:
                 raise Unavailable(error, REST_SECONDS)
             raise LLMError(error)
         try:
-            msg = resp.json()["choices"][0]["message"]
+            choice = resp.json()["choices"][0]
+            if "message" not in choice and "content_filter" in str(choice.get("finish_reason")):
+                raise Blocked(f"{label}: refused this message: {choice['finish_reason']}")
+            msg = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"{label}: unexpected response: {resp.text[:300]}") from exc
         calls = []
@@ -146,32 +165,40 @@ class Router:
             for name, s in providers.items()}
         self.orders = {"smart": smart_order, "fast": fast_order}
         self.client = client or httpx.AsyncClient()
+        self.redactor = Redactor()
 
     def available(self) -> list[str]:
         return [n for n, models in self.providers.items() if any(p.enabled for p in models)]
 
     async def chat(self, messages: list[dict], tools: list[dict] | None = None,
-                   mode: str = "smart") -> Reply:
+                   mode: str = "smart", spoken: bool = False) -> Reply:
         models = [p for name in self.orders.get(mode, self.orders["smart"])
                   for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1] if p.enabled]
         if not models:
             raise LLMError("No AI provider is set up. Add at least one API key to the .env file.")
-        # If every model is resting, try them anyway: better than not answering.
-        models = [p for p in models if p.ready] or models
-        errors: list[str] = []
+        # The only way out to an AI, so secrets are removed here, wherever they came from.
+        messages = [{**m, "content": self.redactor.clean(m["content"])} if isinstance(m.get("content"), str)
+                    else m for m in messages]
+        # Resting models come last: trying them is better than not answering.
+        models = sorted(models, key=lambda p: not p.ready)
+        slow = SLOW_SPOKEN_SECONDS if spoken else SLOW_SECONDS
+        errors: list[LLMError] = []
         for i, provider in enumerate(models):
             last = i == len(models) - 1
-            timeout = 180.0 if provider.name == "ollama" else 90.0 if last else SLOW_SECONDS
+            timeout = 180.0 if provider.name == "ollama" else 90.0 if last else slow
             try:
                 return await provider.chat(self.client, messages, tools, timeout)
             except Unavailable as exc:
                 provider.cooldown_until = time.monotonic() + exc.retry_after
-                errors.append(str(exc))
+                errors.append(exc)
+            except Blocked as exc:
+                errors.append(exc)
             except (LLMError, httpx.HTTPError) as exc:
                 provider.cooldown_until = time.monotonic() + 15
-                errors.append(str(exc) or f"{provider.name}: {type(exc).__name__}")
+                errors.append(exc if isinstance(exc, LLMError) else LLMError(
+                    f"{provider.name} ({provider.model}): no connection: {type(exc).__name__} {exc}"))
             log.warning("model failed, trying next: %s", errors[-1])
-        raise LLMError("All AI providers failed: " + " | ".join(errors))
+        raise AllFailed(errors)
 
     async def aclose(self) -> None:
         await self.client.aclose()

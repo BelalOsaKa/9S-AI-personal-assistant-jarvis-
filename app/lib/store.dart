@@ -1,0 +1,217 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'api.dart';
+import 'brain.dart';
+import 'settings.dart';
+import 'shell.dart';
+
+enum Link { connecting, waking, online, offline, locked }
+
+/// Everything the screens show. Keeps this device in step with 9S, and so with the others.
+class NinesStore extends ChangeNotifier {
+  NinesStore(this.settings, this.shell, {Brain? brain, NinesApi Function(AppSettings)? connect})
+      : brain = brain ?? Brain(),
+        _connect = connect ?? ((s) => NinesApi(s.address, s.password));
+
+  static const syncEvery = Duration(seconds: 4);
+  static const retryEvery = Duration(seconds: 3);
+  static const wakeTime = Duration(seconds: 60);
+
+  final AppSettings settings;
+  final Shell shell;
+  final Brain brain;
+  final NinesApi Function(AppSettings) _connect;
+
+  late NinesApi api;
+  Link link = Link.connecting;
+  String problem = '';
+  List<String> providers = [];
+  bool thinking = false;
+
+  List<Message> _shared = []; // the same on every device
+  List<Message> _local = []; // not saved by 9S: commands, errors, the message being sent
+  double _since = 0;
+  int _lastId = 0;
+  Timer? _timer;
+  DateTime? _wakeUntil;
+  bool _syncing = false;
+  int _generation = 0; // goes up with every new connection, so late answers are ignored
+
+  List<Message> get messages => [..._shared, ..._local]..sort((a, b) => a.created.compareTo(b.created));
+
+  /// The last answer asks for a yes or no. Only 9S's own code writes lines starting with this.
+  bool get asksForYes {
+    final all = messages;
+    return !thinking && all.isNotEmpty && all.last.role == 'assistant' && all.last.text.contains('\n▸ ⏳ ');
+  }
+
+  void start() {
+    _generation++;
+    _timer?.cancel();
+    _shared = [];
+    _local = [];
+    _lastId = 0;
+    _since = 0;
+    _wakeUntil = null;
+    api = _connect(settings);
+    _set(Link.connecting);
+    unawaited(_tick());
+  }
+
+  /// Use new settings from the settings page.
+  void reconnect() {
+    api.close();
+    start();
+  }
+
+  void _set(Link value, [String why = '']) {
+    link = value;
+    problem = why;
+    notifyListeners();
+  }
+
+  Future<void> _tick() async {
+    final generation = _generation;
+    _timer?.cancel();
+    try {
+      if (link != Link.online) {
+        providers = await api.status();
+        if (generation != _generation) return;
+        await sync();
+        if (generation != _generation) return;
+        _wakeUntil = null;
+        _set(Link.online);
+      } else {
+        await sync();
+      }
+    } on ApiException catch (e) {
+      if (generation != _generation) return;
+      _set(e.wrongPassword ? Link.locked : Link.offline, e.message);
+    } on Exception catch (e) {
+      if (generation != _generation) return;
+      await _unreachable(e);
+    }
+    if (generation != _generation) return;
+    _timer = Timer(link == Link.online ? syncEvery : retryEvery, () => unawaited(_tick()));
+  }
+
+  /// If 9S belongs on this computer and isn't running, start it.
+  Future<void> _unreachable(Exception error) async {
+    final now = DateTime.now();
+    if (_wakeUntil != null) {
+      if (now.isBefore(_wakeUntil!)) return;
+      return _set(Link.offline, "9S didn't start. The file data\\9s.log in its folder says why.");
+    }
+    if (isThisComputer(api.base) && error is SocketException) {
+      final folder = Brain.find(settings.brainFolder);
+      if (folder == null) {
+        return _set(Link.offline, "I can't find the 9S folder. Choose it in Settings.");
+      }
+      _wakeUntil = now.add(wakeTime);
+      _set(Link.waking);
+      try {
+        await brain.start(folder);
+      } on ProcessException catch (e) {
+        _set(Link.offline, "9S couldn't be started: ${e.message}");
+      }
+      return;
+    }
+    _set(Link.offline, "Can't reach 9S at ${api.base.host}. Trying again…");
+  }
+
+  /// Get what is new. Also called right after sending, so the answer appears at once.
+  Future<void> sync() async {
+    if (_syncing) return;
+    _syncing = true;
+    final generation = _generation;
+    try {
+      final first = _lastId == 0;
+      final result = await api.sync(_lastId);
+      if (generation != _generation) return;
+      var changed = false;
+      if (result.since > _since) {
+        // Someone pressed "New chat", here or on another device.
+        _since = result.since;
+        changed = _shared.isNotEmpty || _local.isNotEmpty;
+        _shared = _shared.where((m) => m.created > _since).toList();
+        if (!first) _local = _local.where((m) => m.created > _since).toList();
+      }
+      for (final m in result.messages) {
+        if (m.id <= _lastId) continue;
+        _shared.add(m);
+        _lastId = m.id;
+        changed = true;
+        // lastSeen is 0 on a new device: don't replay old reminders there.
+        if (m.isReminder && settings.lastSeen > 0 && m.id > settings.lastSeen) {
+          unawaited(shell.notify('9S', m.text));
+        }
+      }
+      if (_lastId > settings.lastSeen || settings.lastSeen == 0) {
+        final seen = _lastId > 0 ? _lastId : 1;
+        if (seen != settings.lastSeen) {
+          settings
+            ..lastSeen = seen
+            ..save();
+        }
+      }
+      if (changed) notifyListeners();
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  /// Returns the answer, or null if there is none.
+  Future<String?> send(String text, {bool spoken = false}) async {
+    text = text.trim();
+    if (text.isEmpty || thinking) return null;
+    final generation = _generation;
+    final mine = Message(role: 'user', text: text, created: _now());
+    _local.add(mine);
+    thinking = true;
+    notifyListeners();
+    try {
+      final reply = await api.chat(text, spoken: spoken);
+      if (generation != _generation) return null;
+      if (reply.saved) {
+        // A sync may already be under way from before the answer was ready.
+        while (_syncing) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
+        await sync();
+        _local.remove(mine);
+      } else {
+        _local.add(Message(role: 'assistant', text: reply.text, created: _now()));
+        if (text.startsWith('/reset')) await sync();
+      }
+      return reply.text;
+    } on Exception catch (e) {
+      if (generation != _generation) return null;
+      final why = e is ApiException ? e.message : "I couldn't reach 9S. Please try again.";
+      _local.add(Message(role: 'error', text: why, created: _now()));
+      return null;
+    } finally {
+      thinking = false;
+      notifyListeners();
+    }
+  }
+
+  static double _now() => DateTime.now().millisecondsSinceEpoch / 1000;
+
+  /// Quit: stop syncing, and stop 9S if this app started it.
+  Future<void> shutDown() async {
+    _generation++;
+    _timer?.cancel();
+    api.close();
+    brain.stop();
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _timer?.cancel();
+    super.dispose();
+  }
+}

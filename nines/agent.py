@@ -4,20 +4,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 
+from . import briefing
 from .config import Settings, load_settings
 from .documents import create_documents
-from .llm import LLMError, Router
+from .google import Calendar, Gmail
+from .llm import AllFailed, LLMError, Router
 from .memory import Memory
-from .persona import build_system_prompt
-from .tools import Toolbox
+from .persona import build_system_prompt, detect_language, names_a_language
+from .safety import APPROVAL_SECONDS, Pending, Redactor, Turn, promises_reminder, yes_or_no
+from .speech import Speech
+from .tools import Toolbox, time_zone
 
 log = logging.getLogger("nines.agent")
 
 CONVERSATION = "main"  # one shared thread, so 9S remembers across Telegram, web and CLI
 MAX_STEPS = 8
 HISTORY = 20
+REMINDER_SECONDS = 5  # how often to check for due reminders
+MARK = "▸ "  # starts every line that 9S's code, not the AI, adds to an answer
+CHECK_REMINDER = (
+    "(Automatic check, not written by the owner: your answer promises a reminder, but you did not call "
+    "set_reminder, so nothing will happen. Call set_reminder now. If the time is missing, ask for it. If the "
+    "reminder already existed, call list_reminders to be sure. Don't mention this check.)")
+SPOKEN = ("\n\n(This was spoken, and your answer will be read aloud: answer in one to three short sentences, "
+          "without lists, links or symbols, unless I ask for more.)")
 REINDEX_SECONDS = 600  # how often to look for new or changed documents
 
 
@@ -26,6 +41,7 @@ class Answer:
     text: str
     provider: str = ""
     tools_used: list[str] = field(default_factory=list)
+    saved: bool = False  # it is in the history, so every app will get it
 
 
 class Agent:
@@ -35,15 +51,76 @@ class Agent:
         self.memory = memory
         self.tools = tools
         self.documents = tools.documents
+        self.reminders = tools.reminders
+        # 9S's own keys must never reach an AI or the log.
+        self.redactor = Redactor([*(p.api_key for p in settings.providers.values()),
+                                  settings.telegram_token, settings.web_token, *settings.calendar_urls,
+                                  settings.gmail_password, settings.gmail_password.replace(" ", "")])
+        router.redactor = tools.log.redactor = self.redactor
+        self.speech = Speech(settings.providers, router.client)
+        self.on_reminder: Callable[[str], None] | None = None  # the terminal prints them
+        self._pending: list[Pending] = []
+        self._pending_until = 0.0
+        self._pending_channel = ""
+        self._lock = asyncio.Lock()  # one shared conversation, so one message at a time
         self._index_task: asyncio.Task | None = None
+        self._reminder_task: asyncio.Task | None = None
+        self._briefing_task: asyncio.Task | None = None
 
     @classmethod
     def create(cls, settings: Settings | None = None) -> "Agent":
         settings = settings or load_settings()
         memory = Memory(settings.data_dir / "9s.db")
         router = Router(settings.providers, settings.smart_order, settings.fast_order)
-        tools = Toolbox(memory, settings.timezone, documents=create_documents(settings))
+        tz = time_zone(settings.timezone)
+        tools = Toolbox(
+            memory, settings.timezone, documents=create_documents(settings),
+            calendar=Calendar(settings.calendar_urls, tz) if settings.calendar_urls else None,
+            gmail=Gmail(settings.gmail_address, settings.gmail_password, tz, settings.owner_name)
+            if settings.gmail_address and settings.gmail_password else None)
         return cls(settings, router, memory, tools)
+
+    def start_background(self) -> None:
+        """Start the work 9S does by itself: reminders and reading new documents."""
+        self._reminder_task = asyncio.create_task(self._watch_reminders())
+        self._briefing_task = asyncio.create_task(self._watch_briefing())
+        self.start_indexing()
+
+    @property
+    def _telegram(self) -> bool:
+        return bool(self.settings.telegram_token and self.settings.telegram_owner_id)
+
+    async def _watch_briefing(self) -> None:
+        if not (self.tools.calendar or self.tools.gmail):
+            return  # nothing to tell that the reminders don't already
+        while True:
+            try:
+                if briefing.is_time(self.memory, datetime.now(self.tools.tz), self.settings.briefing_time):
+                    text = await self.brief()
+                    self.reminders.deliver(CONVERSATION, text, self._telegram)
+                    if self.on_reminder:
+                        self.on_reminder(text)
+            except Exception:
+                log.exception("the morning briefing failed")
+            await asyncio.sleep(30)
+
+    async def brief(self) -> str:
+        last = next((m["content"] for m in reversed(self.memory.history(CONVERSATION, 40))
+                     if m["role"] == "user" and detect_language(m["content"]) in ("Arabic", "English")), "")
+        return await briefing.write(self.router, self.tools, datetime.now(self.tools.tz),
+                                    detect_language(last) == "Arabic")
+
+    async def _watch_reminders(self) -> None:
+        telegram = self._telegram
+        while True:
+            try:
+                for text in self.reminders.fire_due(CONVERSATION, to_outbox=telegram):
+                    log.info("a reminder went off")
+                    if self.on_reminder:
+                        self.on_reminder(text)
+            except Exception:
+                log.exception("checking reminders failed")
+            await asyncio.sleep(REMINDER_SECONDS)
 
     def start_indexing(self) -> None:
         """Keep the document index up to date in the background. Calling again checks right now."""
@@ -73,6 +150,13 @@ class Agent:
             facts = self.memory.facts()
             listing = "\n".join(f"#{f['id']}: {f['text']}" for f in facts)
             return listing or "I haven't saved any facts yet.", "", mode
+        if lower == "/reminders":
+            listing = "\n".join("⏰ " + self.reminders.describe(r) for r in self.reminders.active())
+            return listing or "No reminders. Try: remind me tomorrow at 9 to call the bank.", "", mode
+        if lower == "/log":
+            lines = [f"{self.reminders.when(a['created'])} · {a['tool']} · {a['status']} · {a['args'][:120]}"
+                     for a in self.tools.log.recent()]
+            return "\n".join(lines) or "I haven't done anything yet.", "", mode
         if lower == "/docs" and self.documents:
             return self.documents.status(), "", mode
         if lower == "/index" and self.documents:
@@ -85,29 +169,118 @@ class Agent:
                 return None, stripped[len(prefix):].strip(), prefix[1:]
         return None, stripped, mode
 
-    async def reply(self, text: str, channel: str = "cli") -> Answer:
+    async def _answer_pending(self, text: str, channel: str) -> tuple[Answer | None, str]:
+        """Handle a yes or no to prepared actions. Returns (answer or None, note for the AI)."""
+        pending, self._pending = self._pending, []
+        if not pending or channel != self._pending_channel or time.monotonic() > self._pending_until:
+            return None, ""
+        decision = yes_or_no(text)
+        if decision is None:  # anything but a clear yes or no: nothing runs
+            names = "; ".join(p.description for p in pending)
+            return None, f"\nNot done, because the owner didn't confirm: {names}"
+        self.tools.turn = Turn(channel=channel)
+        arabic = detect_language(text) == "Arabic"
+        done, refused = ("✅ تم: ", "✖️ اتلغى: ") if arabic else ("✅ Done: ", "✖️ Cancelled: ")
+        lines = []
+        for p in pending:
+            if decision:
+                result = await self.tools.run_approved(p)
+                lines.append(f"⚠️ {p.description}\n{result}" if result.startswith("Error")
+                             else done + p.description.split("\n")[0])
+            else:
+                self.tools.log.add(channel, p.tool, p.args, "refused")
+                lines.append(refused + p.description.split("\n")[0])
+        answer = "\n".join(lines)
+        self.memory.add_message(CONVERSATION, "user", text, channel)
+        self.memory.add_message(CONVERSATION, "assistant", answer, channel)
+        return Answer(answer, tools_used=[p.tool for p in pending] if decision else [], saved=True), ""
+
+    def _finish(self, answer: str, turn: Turn, hid_secret: bool) -> str:
+        """Add the lines that must be true, so they are written here and not by the AI."""
+        lines = list(turn.receipts)
+        if hid_secret:
+            lines.append("🔒 خبيت معلومة سرية في رسالتك قبل ما توصل للذكاء الاصطناعي." if turn.arabic
+                         else "🔒 I hid something secret in your message before it reached the AI.")
+        if self._pending:
+            # The AI sometimes says it already did it, so this line is clear about that.
+            lines.append("⏳ لسه ما اتنفذش، محتاج موافقتك:" if turn.arabic else "⏳ Not done yet. I need your OK:")
+            lines += [f"❓ {p.description}" for p in self._pending]
+            lines.append("اكتب «نعم» عشان أنفذ، أو «لا» عشان ألغي." if turn.arabic
+                         else "Reply “yes” to do it, or “no” to cancel.")
+        # Every single line gets the mark, so text inside an email can't pass for an answer.
+        notes = "\n".join(MARK + " ".join(part.split()) for line in lines
+                          for part in line.split("\n") if part.strip())
+        return answer.replace(MARK, "• ") + ("\n\n" + notes if notes else "")
+
+    def _history(self) -> list[dict]:
+        """Recent messages without the lines added by code, so the AI doesn't learn to fake them."""
+        out = []
+        for m in self.memory.recent(CONVERSATION, HISTORY):
+            if m["role"] == "assistant":
+                kept = [line for line in m["content"].split("\n") if not line.startswith(MARK)]
+                m = {**m, "content": "\n".join(kept).strip() or "(done)"}
+            out.append(m)
+        return out
+
+    async def reply(self, text: str, channel: str = "cli", spoken: bool = False) -> Answer:
+        async with self._lock:
+            return await self._reply(text, channel, spoken)
+
+    async def _reply(self, text: str, channel: str, spoken: bool) -> Answer:
+        approved, note = await self._answer_pending(text, channel)
+        if approved:
+            return approved
+        if text.strip().lower() == "/briefing":
+            answer = await self.brief()
+            self.memory.add_message(CONVERSATION, "user", text.strip(), channel)
+            self.memory.add_message(CONVERSATION, "assistant", answer, channel)
+            return Answer(answer, saved=True)
         immediate, text, mode = self.handle_command(text)
         if immediate is not None:
             return Answer(immediate)
         if not text:
             return Answer("Write something after the command.")
 
+        original, text = text, self.redactor.clean(text)  # secrets aren't saved in the history either
+        hid_secret = text != original
+        history = self._history()
+        turn = self.tools.turn = Turn(
+            channel=channel, arabic=detect_language(text) == "Arabic",
+            seen="\n".join([*(m["content"] for m in history if m["role"] == "user"), text]))
         now = await self.tools.get_datetime()
-        system = build_system_prompt(now, self.memory.facts(), self.settings.owner_name, text)
+        system = build_system_prompt(now, self.memory.facts(), self.settings.owner_name, text,
+                                     bool(self.tools.calendar), bool(self.tools.gmail)) + note
+        # After a switch between Arabic and English, small models keep using the old language
+        # unless told right next to the message.
+        language = detect_language(text)
+        before = next((detect_language(m["content"]) for m in reversed(history) if m["role"] == "user"), language)
+        switched = language != before and language in ("Arabic", "English") and not names_a_language(text)
+        hint = f"\n\n(I switched language: talk to me in {language} now.)" if switched else ""
+        hint += SPOKEN if spoken else ""
         messages = [{"role": "system", "content": system},
-                    *self.memory.recent(CONVERSATION, HISTORY),
-                    {"role": "user", "content": text}]
+                    *history,
+                    {"role": "user", "content": text + hint}]
         used: list[str] = []
+
+        def empty_promise(answer: str) -> bool:
+            return promises_reminder(answer) and not {"set_reminder", "list_reminders"} & set(used)
+
         provider = ""
         answer = ""
+        checked = False
         try:
             for step in range(MAX_STEPS):
                 # On the last step, take tools away so the AI must answer.
                 tools = self.tools.schemas if step < MAX_STEPS - 1 else None
-                reply = await self.router.chat(messages, tools, mode)
+                reply = await self.router.chat(messages, tools, mode, spoken)
                 provider = reply.provider
                 if not reply.tool_calls:
                     answer = reply.content
+                    if empty_promise(answer) and not checked and tools:
+                        log.warning("the AI promised a reminder without setting one, asking again")
+                        checked = True
+                        messages += [reply.as_message(), {"role": "user", "content": CHECK_REMINDER}]
+                        continue
                     break
                 messages.append(reply.as_message())
                 for call in reply.tool_calls:
@@ -118,16 +291,33 @@ class Agent:
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
         except LLMError as exc:
             log.error("%s", exc)
-            return Answer(f"⚠️ I couldn't reach any AI provider right now.\n{exc}", tools_used=used)
+            # Prepared actions are dropped, but reminders that were already set are still reported.
+            if isinstance(exc, AllFailed) and exc.blocked:
+                problem = ("⚠️ فلتر الذكاء الاصطناعي رفض الرسالة دي، وده ساعات بيحصل بالغلط. جرّب تقولها بكلام تاني."
+                           if turn.arabic else "⚠️ The AI's own filter refused this message. That sometimes "
+                                               "happens by mistake: try saying it in other words.")
+            else:
+                reason = exc.reason if isinstance(exc, AllFailed) else str(exc)
+                problem = ("⚠️ مش قادر أوصل للذكاء الاصطناعي دلوقتي. جرّب تاني بعد شوية." if turn.arabic else
+                           "⚠️ I couldn't reach any AI provider right now. Please try again soon.")
+                problem += "" if spoken else f"\n{reason}"  # nobody wants to hear error codes
+            return Answer(self._finish(problem, turn, hid_secret), tools_used=used)
 
-        answer = answer or "(I got an empty answer. Please try again.)"
+        if empty_promise(answer):
+            turn.receipts.append("⚠️ ما اتسجلش أي تذكير. اطلبه تاني واكتب الوقت بوضوح." if turn.arabic else
+                                 "⚠️ No reminder was set. Please ask again with a clear time.")
+        if turn.pending:
+            self._pending, self._pending_channel = turn.pending, channel
+            self._pending_until = time.monotonic() + APPROVAL_SECONDS
+        answer = self._finish(answer or "(I got an empty answer. Please try again.)", turn, hid_secret)
         self.memory.add_message(CONVERSATION, "user", text, channel)
         self.memory.add_message(CONVERSATION, "assistant", answer, channel)
-        return Answer(answer, provider, used)
+        return Answer(answer, provider, used, saved=True)
 
     async def aclose(self) -> None:
-        if self._index_task:
-            self._index_task.cancel()
+        for task in (self._index_task, self._reminder_task, self._briefing_task):
+            if task:
+                task.cancel()
         if self.documents:
             await asyncio.to_thread(self.documents.close)
         await self.router.aclose()
@@ -141,6 +331,9 @@ Commands:
 /fast <message> — quick answer from the fastest model
 /smart <message> — careful answer from the smartest model
 /facts — what I remember about you
+/briefing — your day: events, reminders, new emails
+/reminders — what I'll remind you about
+/log — what I did recently
 /docs — which of your documents I can search
 /index — check your folders for new documents now
 /reset — start a fresh conversation (I keep the facts)

@@ -15,7 +15,8 @@ async def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stdin.reconfigure(encoding="utf-8")
     agent = Agent.create()
-    agent.start_indexing()
+    agent.on_reminder = lambda text: print(f"\n\n{text}\n\nyou > ", end="", flush=True)
+    agent.start_background()
     print(f"9S is online. Providers with keys: {', '.join(agent.router.available()) or 'none'}")
     print("Type /help for commands, or 'exit' to quit.\n")
     try:

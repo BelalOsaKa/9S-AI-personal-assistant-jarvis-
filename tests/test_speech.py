@@ -1,0 +1,109 @@
+"""Tests for speech to text. The providers are faked."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from test_core import completion, make_agent, provider, run
+
+from nines import speech
+from nines.speech import Speech, SpeechError, called_by_name, without_wake_phrase
+from nines.web import create_app
+
+WAV = b"RIFF" + b"\0" * 2000
+
+
+def heard(text):
+    return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}]})
+
+
+def make_speech(handler, *names):
+    providers = {n: provider(n) for n in names}
+    if "gemini" in providers:
+        providers["gemini"].model = "smart,quick"
+        providers["gemini"].base_url = "https://gemini.test/v1beta/openai"
+    return Speech(providers, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+@pytest.mark.parametrize("text, rest", [
+    ("Hey 9S, what time is it?", "what time is it?"), ("Hey nine S", ""), ("hi 9 S. Open it", "Open it"),
+    ("هاي ناين إس، فكرني بكرة", "فكرني بكرة"), ("يا 9S افتح الملف", "افتح الملف"),
+    ("9S, what time is it?", "what time is it?"), ("Nine S.", ""),
+    ("ناين إس افتح الملف", "افتح الملف"), ("Nine is, open it", "open it"), ("Nine is enough", "Nine is enough"),
+    ("9 seconds left", "9 seconds left"), ("Hey 9 students are here", "Hey 9 students are here"), ("What is a 9S?", "What is a 9S?")])
+def test_wake_phrase_is_removed(text, rest):
+    assert without_wake_phrase(text) == rest
+
+
+@pytest.mark.parametrize("text, named", [
+    ("9S, open it", True), ("Okay, nine S stop", True), ("ناين إس افتح", True), ("And now the weather", False),
+    ("الأخبار النهاردة", False), ("we will talk about this again at 9", False), ("", False)])
+def test_called_by_name(text, named):
+    assert called_by_name(text) is named
+
+
+def test_quickest_gemini_model_first_then_the_others():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        return httpx.Response(503) if "quick" in request.url.path else heard("أهلا")
+
+    assert run(make_speech(handler, "gemini").transcribe(WAV)) == ("أهلا", False)
+    assert asked == ["/v1beta/models/quick:generateContent", "/v1beta/models/smart:generateContent"]
+
+
+def test_groq_is_preferred():
+    s = make_speech(lambda r: httpx.Response(200, json={"text": " hello"}), "gemini", "groq")
+    assert run(s.transcribe(WAV)) == ("hello", False)
+
+
+def test_a_slow_model_gets_competition(monkeypatch):
+    monkeypatch.setattr(speech, "HEDGE_SECONDS", 0.05)
+
+    async def handler(request):
+        if "quick" in request.url.path:
+            await asyncio.sleep(5)
+        return heard("done")
+
+    async def timed():
+        return await asyncio.wait_for(make_speech(handler, "gemini").transcribe(WAV), 2)
+
+    assert run(timed()) == ("done", False)
+
+
+def test_silence_failure_and_missing_key():
+    assert run(make_speech(lambda r: httpx.Response(200, json={"candidates": [{"finishReason": "STOP"}]}),
+                           "gemini").transcribe(WAV)) == ("", False)
+    with pytest.raises(SpeechError, match="type it"):
+        run(make_speech(lambda r: httpx.Response(500), "gemini").transcribe(WAV))
+    with pytest.raises(SpeechError, match="key"):
+        run(make_speech(lambda r: httpx.Response(500)).transcribe(WAV))
+
+
+def test_speech_endpoint(tmp_path):
+    agent = make_agent(tmp_path, lambda r: httpx.Response(200, json={"text": "Hey 9S, hello"}))
+    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False),
+                    client=("127.0.0.1", 5000)) as client:
+        assert client.post("/api/speech", content=WAV).json() == {"text": "hello", "named": True}
+        assert client.post("/api/speech", content=b"hello").status_code == 400
+        assert client.post("/api/speech", content=WAV + b"\0" * speech.MAX_BYTES).status_code == 413
+    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False),
+                    client=("10.0.0.9", 5000)) as client:
+        assert client.post("/api/speech", content=WAV).status_code == 403
+
+
+def test_spoken_messages_get_short_answers_but_the_hint_is_not_saved(tmp_path):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content)["messages"])
+        return completion("ok")
+
+    agent = make_agent(tmp_path, handler)
+    run(agent.reply("hello", spoken=True))
+    run(agent.reply("hello"))
+    assert "read aloud" in requests[0][-1]["content"] and "read aloud" not in str(requests[1])
+    assert agent.memory.recent("main")[0]["content"] == "hello"

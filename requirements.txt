@@ -10,4 +10,6 @@ python-pptx>=1.0
 fastembed>=0.7
 numpy>=1.26
 tzdata>=2024.1
+icalendar>=6.0
+recurring-ical-events>=3.0
 pytest>=8.0

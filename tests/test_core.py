@@ -141,6 +141,30 @@ def test_resting_models_are_tried_rather_than_giving_up(tmp_path):
     assert run(router.chat(ask)).content == "back again"
 
 
+def test_resting_models_are_tried_last_and_talking_waits_less(tmp_path, monkeypatch):
+    monkeypatch.setattr("nines.llm.SLOW_SPOKEN_SECONDS", 0.05)
+    state = {"small": 503}
+    used = []
+
+    async def handler(request):
+        model = json.loads(request.content)["model"]
+        used.append(model)
+        if model == "big":
+            await asyncio.sleep(0.3)
+        return httpx.Response(503, text="overloaded") if state.get(model) else completion("hi")
+
+    one = ProviderSettings("gemini", "https://gemini.test/v1", "key", "big, small", True)
+    router = Router({"gemini": one}, ["gemini"], ["gemini"],
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    ask = [{"role": "user", "content": "hi"}]
+    state["small"] = None
+    assert run(router.chat(ask, spoken=True)).model == "small"
+    assert router.providers["gemini"][0].cooldown_until - time.monotonic() <= 60
+    state["small"] = 503  # now the model that works is the one that rests
+    assert run(router.chat(ask)).model == "big"
+    assert used == ["big", "small", "small", "big"]
+
+
 def test_gemini_signature_is_sent_back_only_to_gemini():
     signed = {"id": "1", "type": "function", "function": {"name": "x", "arguments": "{}"},
               "extra_content": {"google": {"thought_signature": "abc"}}}
@@ -230,6 +254,7 @@ def test_read_webpage_blocks_private_addresses(tmp_path):
     tools = Toolbox(Memory(tmp_path / "m.db"))
     assert not _is_public_host("127.0.0.1")
     assert not _is_public_host("169.254.169.254")  # cloud metadata
+    tools.turn.seen = "open http://localhost:8909/api/history"  # even if the owner asks
     assert "private or local" in run(tools.read_webpage("http://localhost:8909/api/history"))
     assert "only http" in run(tools.read_webpage("file:///etc/passwd"))
 
@@ -259,3 +284,50 @@ def test_web_without_token_refuses_proxied_requests(tmp_path):
     with TestClient(app, client=("127.0.0.1", 5000)) as client:
         assert client.get("/api/status").status_code == 200
         assert client.get("/api/status", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 403
+
+
+def test_apps_share_chat_reminders_and_facts(tmp_path):
+    agent = make_agent(tmp_path, lambda r: completion("hi there"))
+    agent.reminders.add("call mum", "2030-01-01 10:00")
+    agent.memory.add_fact("Likes tea")
+    app = create_app(agent.settings, agent=agent, start_telegram=False)
+    with TestClient(app, client=("127.0.0.1", 5000)) as client:
+        assert client.post("/api/chat", json={"message": "hello"}).json()["saved"] is True
+        assert client.post("/api/chat", json={"message": "/facts"}).json()["saved"] is False
+        got = client.get("/api/sync").json()
+        assert [m["content"] for m in got["messages"]] == ["hello", "hi there"]
+        last = got["messages"][-1]["id"]
+        assert client.get(f"/api/sync?after={last}").json()["messages"] == []
+        client.post("/api/chat", json={"message": "/reset"})  # a new chat on one device...
+        again = client.get("/api/sync").json()
+        assert again["messages"] == [] and again["since"] > got["since"]  # ...is new on all of them
+
+        reminder = client.get("/api/reminders/active").json()[0]
+        assert reminder["text"] == "call mum"
+        assert client.delete(f"/api/reminders/{reminder['id']}").status_code == 200
+        assert client.delete(f"/api/reminders/{reminder['id']}").status_code == 404
+        assert client.delete(f"/api/facts/{client.get('/api/facts').json()[0]['id']}").status_code == 200
+        assert client.get("/api/facts").json() == [] and "forget" in agent.tools.log.recent()[-1]["tool"]
+
+
+def test_app_endpoints_need_the_password(tmp_path):
+    agent = make_agent(tmp_path, lambda r: completion("x"), web_token="s3cret-token")
+    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False)) as client:
+        for method, path in (("GET", "/api/sync"), ("GET", "/api/reminders/active"), ("GET", "/api/facts"),
+                             ("DELETE", "/api/reminders/1"), ("DELETE", "/api/facts/1")):
+            assert client.request(method, path).status_code == 401
+
+
+def test_ai_failures_are_explained_without_technical_text(tmp_path):
+    def refuse(request):
+        return httpx.Response(200, json={"choices": [{"finish_reason": "content_filter: PROHIBITED_CONTENT"}]})
+
+    agent = make_agent(tmp_path, refuse)
+    answer = run(agent.reply("hello"))
+    assert "other words" in answer.text and "{" not in answer.text and not answer.saved
+    assert "بكلام تاني" in run(agent.reply("إزيك عامل إيه")).text
+    assert all(p.ready for models in agent.router.providers.values() for p in models)  # nothing wrong with the AI
+
+    agent = make_agent(tmp_path / "b", lambda r: httpx.Response(400, json={"error": "technical details"}))
+    answer = run(agent.reply("hello"))
+    assert "HTTP 400" in answer.text and "technical" not in answer.text

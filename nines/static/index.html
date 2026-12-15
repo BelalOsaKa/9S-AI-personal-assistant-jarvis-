@@ -25,6 +25,7 @@
   header .spacer { flex: 1; }
   header button { background: none; border: 1px solid var(--line); color: var(--muted);
     border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  header button[hidden] { display: none; }
   header button:hover { color: var(--text); border-color: var(--muted); }
   #log { flex: 1; overflow-y: auto; padding: 20px 16px 8px; }
   .wrap { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
@@ -33,6 +34,7 @@
     border-radius: 14px; max-width: 85%; }
   .msg.assistant { align-self: stretch; }
   .msg.assistant .who { color: var(--accent); font-size: 12px; letter-spacing: .1em; margin-bottom: 2px; }
+  .msg .body { unicode-bidi: plaintext; text-align: start; }  /* each line: Arabic right, English left */
   .msg.error { color: var(--danger); }
   .msg pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
     padding: 10px 12px; overflow-x: auto; direction: ltr; text-align: left; }
@@ -60,6 +62,7 @@
   <span class="mark">9S</span>
   <span class="status" id="status">connecting…</span>
   <span class="spacer"></span>
+  <button id="alerts" title="Get a notification when a reminder goes off" hidden>Turn on alerts</button>
   <button id="facts" title="What 9S remembers about you">Memory</button>
   <button id="reset" title="Start a fresh conversation">New chat</button>
 </header>
@@ -76,13 +79,13 @@ const msgs = $("msgs"), input = $("input"), send = $("send"), statusEl = $("stat
 
 function token() { return localStorage.getItem("nines-token") || ""; }
 
-async function api(path, body) {
+async function api(path, body, quiet) {
   const res = await fetch(path, {
     method: body ? "POST" : "GET",
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token() },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401) {
+  if (res.status === 401 && !quiet) {
     const t = prompt("9S password (WEB_TOKEN from your .env):");
     if (t) { localStorage.setItem("nines-token", t.trim()); return api(path, body); }
   }
@@ -113,9 +116,8 @@ function add(role, text, meta) {
   document.querySelector(".empty")?.remove();
   const el = document.createElement("div");
   el.className = "msg " + role;
-  el.dir = "auto";
   el.innerHTML = (role === "assistant" ? '<div class="who">9S</div>' : "") +
-    `<div class="body">${role === "user" ? escapeHtml(text).replace(/\n/g, "<br>") : render(text)}</div>` +
+    `<div class="body" dir="auto">${role === "user" ? escapeHtml(text).replace(/\n/g, "<br>") : render(text)}</div>` +
     (meta ? `<div class="meta">${escapeHtml(meta)}</div>` : "");
   msgs.appendChild(el);
   $("log").scrollTop = $("log").scrollHeight;
@@ -156,6 +158,28 @@ input.addEventListener("keydown", (e) => {
 $("reset").addEventListener("click", async () => { await submit("/reset"); });
 $("facts").addEventListener("click", async () => { await submit("/facts"); });
 
+// Reminders: ask the server for new ones, show them in the chat and as a notification.
+let lastId = 0;
+const alertsBtn = $("alerts"), canAlert = "Notification" in window && "serviceWorker" in navigator;
+
+function showAlertsButton() { alertsBtn.hidden = !canAlert || Notification.permission !== "default"; }
+alertsBtn.addEventListener("click", async () => { await Notification.requestPermission(); showAlertsButton(); });
+showAlertsButton();
+
+async function checkReminders() {
+  let due;
+  try { due = await api("/api/reminders?after=" + lastId, null, true); } catch { return; }
+  for (const r of due) {
+    if (r.id <= lastId) continue;
+    lastId = r.id;
+    add("assistant", r.content);
+    if (canAlert && Notification.permission === "granted") {
+      const sw = await navigator.serviceWorker.getRegistration();
+      sw?.showNotification("9S", { body: r.content, icon: "/static/icon.svg", tag: "reminder-" + r.id, requireInteraction: true });
+    }
+  }
+}
+
 (async () => {
   try {
     const s = await api("/api/status");
@@ -163,6 +187,8 @@ $("facts").addEventListener("click", async () => { await submit("/facts"); });
     const h = await api("/api/history");
     if (!h.length) showEmpty();
     for (const m of h) add(m.role, m.content);
+    lastId = h.length ? h[h.length - 1].id : 0;
+    setInterval(checkReminders, 10000);
   } catch (e) {
     statusEl.textContent = "offline";
     showEmpty();

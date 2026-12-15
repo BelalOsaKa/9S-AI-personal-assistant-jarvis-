@@ -45,6 +45,10 @@ class Settings:
     data_dir: Path = ROOT / "data"
     docs_dirs: list[Path] = field(default_factory=list)
     docs_semantic: bool = True
+    calendar_urls: list[str] = field(default_factory=list)
+    gmail_address: str = ""
+    gmail_password: str = ""
+    briefing_time: str = ""
 
 
 def load_settings() -> Settings:
@@ -83,5 +87,9 @@ def load_settings() -> Settings:
         # The project's own "documents" folder, plus any folders you list in DOCS_DIRS.
         docs_dirs=[ROOT / "documents",
                    *(Path(d.strip().strip('"')) for d in _env("DOCS_DIRS").split(";") if d.strip())],
+        calendar_urls=_env("GOOGLE_CALENDAR_ICS").replace(";", " ").split(),
+        gmail_address=_env("GMAIL_ADDRESS"),
+        gmail_password=_env("GMAIL_APP_PASSWORD"),
+        briefing_time=_env("BRIEFING_TIME", "08:00"),
         docs_semantic=_env("DOCS_SEMANTIC", "1").lower() in ("1", "true", "yes"),
     )

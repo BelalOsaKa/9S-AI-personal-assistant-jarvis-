@@ -1,0 +1,85 @@
+#ifndef RUNNER_VOICE_H_
+#define RUNNER_VOICE_H_
+
+#include <flutter/binary_messenger.h>
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
+#include <windows.h>
+
+#include <mmsystem.h>
+#include <sapi.h>
+#include <wrl/client.h>
+
+#include <deque>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "endpointer.h"
+#include "wake_word.h"
+
+// The microphone, "9S", the keyboard shortcut and speaking. The Dart side is lib/voice.dart.
+//
+// The microphone is open only while 9S listens to you, or all the time if "9S" is turned on.
+// In that case the last seconds are kept in memory, so "9S, what time is it?" works in one
+// breath. Sound only leaves this class after the wake phrase or a press of the button.
+//
+// Everything runs on the window's thread: Windows sends window messages for sound and speech.
+class Voice {
+ public:
+  Voice(HWND window, flutter::BinaryMessenger* messenger);
+  ~Voice();
+
+  std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
+
+ private:
+  struct Part {
+    std::wstring text;
+    bool arabic;
+  };
+
+  void Send(const std::string& event, flutter::EncodableValue value = {});
+
+  bool OpenMicrophone();
+  void CloseMicrophone();
+  void CloseMicrophoneIfUnused();
+  void OnSound(WAVEHDR* buffer);
+
+  bool SetWakeWord(bool on);
+  void OnWake(const WakeWord::Heard& heard);
+
+  bool Listen();
+  void CheckEnd();
+  void Finish();
+  void Cancel();
+
+  void Speak(std::deque<Part> parts);
+  void StopSpeaking();
+  void SpeakNext();
+  void OnSpeechEvents();
+
+  HWND window_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  bool shortcut_ = false;
+
+  HWAVEIN microphone_ = nullptr;
+  std::vector<std::vector<int16_t>> sounds_;
+  std::vector<WAVEHDR> headers_;
+  std::deque<int16_t> recent_;  // the last seconds, only while "9S" is on
+
+  WakeWord wake_word_;
+
+  bool listening_ = false;
+  std::vector<int16_t> recording_;
+  Endpointer ears_;
+  int buffers_ = 0;
+
+  Microsoft::WRL::ComPtr<ISpVoice> voice_;
+  Microsoft::WRL::ComPtr<ISpObjectToken> arabic_, english_;
+  std::deque<Part> to_say_;
+  bool saying_own_name_ = false;  // then 9S must not wake itself
+  ULONG saying_ = 0;  // number of the stream being spoken, 0 when silent
+};
+
+#endif  // RUNNER_VOICE_H_

@@ -1,3 +1,22 @@
-from .web import main
+import os
+import sys
+from pathlib import Path
 
-main()
+
+def log_to_file() -> None:
+    """The app starts 9S with --log: there is no window, so print to data/9s.log instead.
+
+    This runs before anything else is loaded, so even a missing package ends up in the log.
+    """
+    path = Path(os.getenv("DATA_DIR") or Path(__file__).resolve().parent.parent / "data") / "9s.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    big = path.exists() and path.stat().st_size > 2_000_000
+    sys.stdout = sys.stderr = open(path, "w" if big else "a", encoding="utf-8", buffering=1)
+
+
+if __name__ == "__main__":
+    if "--log" in sys.argv:
+        log_to_file()
+    from .web import main
+
+    main()

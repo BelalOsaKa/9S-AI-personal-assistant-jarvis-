@@ -1,0 +1,222 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import 'api.dart';
+import 'rich_message.dart';
+import 'store.dart';
+import 'theme.dart';
+
+/// Something to read aloud, with the voice for its language.
+class SpokenPart {
+  const SpokenPart(this.text, {required this.arabic});
+
+  final String text;
+  final bool arabic;
+}
+
+/// The microphone and the voices of the computer. The Windows side is windows/runner/voice.cpp.
+class VoicePort {
+  static const _channel = MethodChannel('nines/voice');
+
+  void Function(String event, Object? value)? onEvent;
+
+  void connect() => _channel.setMethodCallHandler((call) async => onEvent?.call(call.method, call.arguments));
+
+  bool get available => Platform.isWindows;
+
+  Future<T?> _call<T>(String method, [Object? args]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, args);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<bool> listen() async => await _call<bool>('listen') ?? false;
+  Future<void> finish() => _call('finish');
+  Future<void> cancel() => _call('cancel');
+  Future<bool> setWakeWord(bool on) async => await _call<bool>('setWakeWord', on) ?? false;
+  Future<bool> hasShortcut() async => await _call<bool>('hasShortcut') ?? false;
+  Future<void> speak(List<SpokenPart> parts) =>
+      _call('speak', [for (final p in parts) {'text': p.text, 'arabic': p.arabic}]);
+  Future<void> stopSpeaking() => _call('stopSpeaking');
+}
+
+enum TalkState { quiet, listening, understanding, answering, speaking }
+
+/// A spoken conversation: listen, turn it into text, ask 9S, read the answer aloud.
+class Talk extends ChangeNotifier {
+  Talk(this.store, this.port) {
+    port
+      ..onEvent = _onEvent
+      ..connect();
+  }
+
+  final NinesStore store;
+  final VoicePort port;
+
+  TalkState state = TalkState.quiet;
+  double level = 0; // loudness of the microphone, 0 to 1
+  String problem = '';
+  bool wakeWordOn = false;
+  int _turn = 0; // goes up with everything new, so late answers are ignored
+  bool _askedBack = false;
+  bool _woken = false; // started by hearing "9S", not by a button
+
+  bool get available => port.available;
+
+  /// Turn "9S" on again after a restart.
+  Future<void> start() async {
+    if (available && store.settings.wakeWord) await setWakeWord(true, save: false);
+  }
+
+  Future<void> setWakeWord(bool on, {bool save = true}) async {
+    wakeWordOn = await port.setWakeWord(on);
+    problem = on && !wakeWordOn ? "Windows couldn't open the microphone or its English speech recogniser." : '';
+    if (save) {
+      store.settings
+        ..wakeWord = wakeWordOn
+        ..save();
+    }
+    notifyListeners();
+  }
+
+  void _set(TalkState value, [String why = '']) {
+    state = value;
+    problem = why;
+    if (value != TalkState.listening) level = 0;
+    notifyListeners();
+  }
+
+  Future<void> listen() async {
+    final turn = ++_turn;
+    _woken = false;
+    if (store.link != Link.online) return _set(TalkState.quiet, "9S isn't connected yet.");
+    final ok = await port.listen();
+    if (turn != _turn) return;
+    _set(ok ? TalkState.listening : TalkState.quiet,
+        ok ? '' : "I can't use the microphone. Check Windows Settings → Privacy & security → Microphone.");
+  }
+
+  /// The microphone button.
+  Future<void> press() async {
+    switch (state) {
+      case TalkState.quiet:
+        await listen();
+      case TalkState.listening:
+        await port.finish();
+      case TalkState.understanding || TalkState.answering || TalkState.speaking:
+        await stop();
+    }
+  }
+
+  Future<void> stop() async {
+    _turn++;
+    _set(TalkState.quiet);
+    await port.cancel();
+    await port.stopSpeaking();
+  }
+
+  void _onEvent(String event, Object? value) {
+    switch (event) {
+      case 'shortcut':
+        unawaited(state == TalkState.listening ? port.finish() : listen());
+      case 'wake':
+        _turn++;
+        _woken = true;
+        _set(TalkState.listening);
+      case 'level' when state == TalkState.listening:
+        level = value! as double;
+        notifyListeners();
+      case 'nothing' when state == TalkState.listening:
+        _set(TalkState.quiet);
+      case 'heard' when state == TalkState.listening:
+        unawaited(_answer(value! as Uint8List));
+      case 'spoken' when state == TalkState.speaking:
+        // 9S asked something, so listen for the answer. Not for a yes or no to a risky action: a
+        // voice on TV must not be able to approve it.
+        if (_askedBack && !store.asksForYes) {
+          unawaited(listen());
+        } else {
+          _set(TalkState.quiet);
+        }
+    }
+  }
+
+  static final _stop = RegExp(
+      r"^\W*(stop|be quiet|never ?mind|that's all|thank you|thanks|خلاص|اسكت|بس|كفاية|شكرا|شكراً)\W*$",
+      caseSensitive: false, unicode: true);
+
+  Future<void> _answer(Uint8List sound) async {
+    final turn = ++_turn;
+    _set(TalkState.understanding);
+    final String text;
+    final bool named;
+    try {
+      (:text, :named) = await store.api.hear(sound);
+    } on Exception catch (e) {
+      if (turn == _turn) _set(TalkState.quiet, e is ApiException ? e.message : "I couldn't reach 9S.");
+      return;
+    }
+    if (turn != _turn) return;
+    // Nobody said "9S", it only sounded like it. A TV must not give orders.
+    if (_woken && !named) return _set(TalkState.quiet);
+    // Only the name: the question comes now.
+    if (_woken && text.isEmpty) return listen();
+    // "Stop" ends the talk, unless 9S is waiting for a yes or no: then it means no.
+    if (text.isEmpty) return _set(TalkState.quiet, "I didn't catch that.");
+    if (_stop.hasMatch(text) && !store.asksForYes) return _set(TalkState.quiet);
+    _set(TalkState.answering);
+    while (store.thinking) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (turn != _turn) return;
+    final reply = await store.send(text, spoken: true);
+    if (turn != _turn) return;
+    if (reply == null) return _set(TalkState.quiet);
+    final parts = speakable(reply);
+    if (!store.settings.speakAnswers || parts.isEmpty) return _set(TalkState.quiet);
+    _askedBack = parts.last.text.endsWith('?') || parts.last.text.endsWith('؟');
+    _set(TalkState.speaking);
+    await port.speak(parts);
+  }
+}
+
+final _symbols = RegExp(r'[^\p{L}\p{M}\p{N}\s.,:;!?،؛؟()%$€£+=/@&"“”«»' "'’" r'\-–]', unicode: true);
+const _longest = 900; // about a minute
+
+/// What to read aloud from an answer: no code, links or symbols, and not the reminder receipts
+/// that repeat what 9S just said.
+List<SpokenPart> speakable(String answer) {
+  final blocks = [for (final b in parseBlocks(answer)) if (b.kind != BlockKind.code) b];
+  final hasText = blocks.any((b) => b.kind != BlockKind.note);
+  final parts = <SpokenPart>[];
+  var length = 0;
+  for (final b in blocks) {
+    if (hasText && b.kind == BlockKind.note && !RegExp('^(⚠|⏳|❓|اكتب|Reply)').hasMatch(b.text)) continue;
+    final arabic = directionOf(b.text) == TextDirection.rtl;
+    final words = [
+      for (final p in parseInline(b.text))
+        p.link == p.text && p.link != null ? (arabic ? 'اللينك' : 'the link') : p.text
+    ].join().replaceAll(RegExp('[\uFE00-\uFE0F]'), '').replaceAll(_symbols, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(words)) continue;
+    length += words.length;
+    if (length > _longest) {
+      parts.add(SpokenPart(arabic ? 'والباقي مكتوب على الشاشة.' : 'The rest is on the screen.', arabic: arabic));
+      break;
+    }
+    final last = parts.isEmpty ? null : parts.last;
+    if (last != null && last.arabic == arabic) {
+      final pause = RegExp(r'[.!?؟:،,]$').hasMatch(last.text) ? ' ' : '. ';
+      parts.last = SpokenPart('${last.text}$pause$words', arabic: arabic);
+    } else {
+      parts.add(SpokenPart(words, arabic: arabic));
+    }
+  }
+  return parts;
+}

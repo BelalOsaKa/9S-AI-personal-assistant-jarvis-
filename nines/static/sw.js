@@ -1,6 +1,6 @@
 // Minimal service worker so 9S can be installed as an app on phones and PCs.
 // It caches the app shell only; chats always go to the server.
-const CACHE = "nines-shell-v1";
+const CACHE = "nines-shell-v2";
 const SHELL = ["/", "/static/manifest.json", "/static/icon.svg"];
 
 self.addEventListener("install", (e) => {
@@ -13,6 +13,13 @@ self.addEventListener("activate", (e) => {
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
   );
   self.clients.claim();
+});
+
+// Tapping a reminder opens 9S.
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: "window" }).then((open) =>
+    open.length ? open[0].focus() : self.clients.openWindow("/")));
 });
 
 self.addEventListener("fetch", (e) => {

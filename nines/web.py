@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from .agent import CONVERSATION, Agent
 from .config import Settings, load_settings
+from .speech import MAX_BYTES, SpeechError
 
 log = logging.getLogger("nines.web")
 STATIC = Path(__file__).parent / "static"
@@ -26,6 +27,7 @@ LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
+    spoken: bool = False
 
 
 def create_app(settings: Settings | None = None, agent: Agent | None = None,
@@ -35,7 +37,7 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.agent = agent or Agent.create(settings)
-        app.state.agent.start_indexing()
+        app.state.agent.start_background()
         bot_task = None
         if start_telegram and settings.telegram_token:
             from .telegram_bot import TelegramBot
@@ -68,10 +70,61 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
     async def history(request: Request):
         return request.app.state.agent.memory.history(CONVERSATION, 60)
 
+    @app.get("/api/reminders", dependencies=[Depends(check_auth)])
+    async def reminders(request: Request, after: int = 0):
+        return request.app.state.agent.memory.reminders_after(CONVERSATION, after)
+
     @app.post("/api/chat", dependencies=[Depends(check_auth)])
     async def chat(body: ChatIn, request: Request):
-        answer = await request.app.state.agent.reply(body.message, channel="web")
-        return {"reply": answer.text, "provider": answer.provider, "tools": answer.tools_used}
+        answer = await request.app.state.agent.reply(body.message, channel="web", spoken=body.spoken)
+        return {"reply": answer.text, "provider": answer.provider, "tools": answer.tools_used,
+                "saved": answer.saved}
+
+    # ---- for the apps ----
+    @app.post("/api/speech", dependencies=[Depends(check_auth)])
+    async def speech(request: Request):
+        """A WAV recording in, the words out."""
+        sound = bytearray()
+        async for part in request.stream():
+            sound += part
+            if len(sound) > MAX_BYTES:
+                raise HTTPException(413, "That recording is too long.")
+        if sound[:4] != b"RIFF":
+            raise HTTPException(400, "That isn't a WAV recording.")
+        try:
+            text, named = await request.app.state.agent.speech.transcribe(bytes(sound))
+            return {"text": text, "named": named}
+        except SpeechError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.get("/api/sync", dependencies=[Depends(check_auth)])
+    async def sync(request: Request, after: int = 0):
+        return request.app.state.agent.memory.sync(CONVERSATION, after)
+
+    @app.get("/api/reminders/active", dependencies=[Depends(check_auth)])
+    async def active_reminders(request: Request):
+        keys = ("id", "text", "due", "repeat")
+        return [{k: r[k] for k in keys} for r in request.app.state.agent.reminders.active()]
+
+    @app.delete("/api/reminders/{reminder_id}", dependencies=[Depends(check_auth)])
+    async def cancel_reminder(reminder_id: int, request: Request):
+        agent = request.app.state.agent
+        if not agent.reminders.cancel(reminder_id):
+            raise HTTPException(404, "That reminder is already gone.")
+        agent.tools.log.add("app", "cancel_reminder", {"reminder_id": reminder_id}, "done by owner")
+        return {"ok": True}
+
+    @app.get("/api/facts", dependencies=[Depends(check_auth)])
+    async def facts(request: Request):
+        return request.app.state.agent.memory.facts(500)
+
+    @app.delete("/api/facts/{fact_id}", dependencies=[Depends(check_auth)])
+    async def delete_fact(fact_id: int, request: Request):
+        agent = request.app.state.agent
+        if not agent.memory.delete_fact(fact_id):
+            raise HTTPException(404, "That fact is already gone.")
+        agent.tools.log.add("app", "forget", {"fact_id": fact_id}, "done by owner")
+        return {"ok": True}
 
     @app.get("/")
     async def index():

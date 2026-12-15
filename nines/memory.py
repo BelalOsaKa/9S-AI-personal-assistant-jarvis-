@@ -6,6 +6,7 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 _SCHEMA = """
@@ -72,6 +73,15 @@ class Memory:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(_SCHEMA)
 
+    @contextmanager
+    def transaction(self):
+        """For modules that keep their own tables in this file. All or nothing. IMMEDIATE, so
+        two running copies of 9S (web app and terminal) can't act on the same row."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            with self._db:
+                yield self._db
+
     # ---- conversations ----
     def add_message(self, conversation: str, role: str, content: str, channel: str = "") -> None:
         with self._lock, self._db:
@@ -90,9 +100,27 @@ class Memory:
     def history(self, conversation: str, limit: int = 100) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT role, content, channel, created FROM messages WHERE conversation=? "
+                "SELECT id, role, content, channel, created FROM messages WHERE conversation=? "
                 "ORDER BY id DESC LIMIT ?", (conversation, limit)).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def reminders_after(self, conversation: str, message_id: int) -> list[dict]:
+        """Reminders that went off since this message, for the web app."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, content FROM messages WHERE conversation=? AND channel='reminder' AND id>? "
+                "ORDER BY id LIMIT 20", (conversation, message_id)).fetchall()
+        return [dict(r) for r in rows]
+
+    def sync(self, conversation: str, after: int = 0, limit: int = 100) -> dict:
+        """What an app needs to show the same chat as the others: messages newer than `after`,
+        and when the current chat began."""
+        since = float(self.get(f"reset:{conversation}", "0"))
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, role, content, channel, created FROM messages WHERE conversation=? AND id>? "
+                "AND created>? ORDER BY id DESC LIMIT ?", (conversation, after, since, limit)).fetchall()
+        return {"since": since, "messages": [dict(r) for r in reversed(rows)]}
 
     def reset(self, conversation: str) -> None:
         """Start a fresh context. Old messages stay searchable."""
@@ -122,6 +150,11 @@ class Memory:
     def delete_fact(self, fact_id: int) -> bool:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM facts WHERE id=?", (fact_id,)).rowcount > 0
+
+    def fact(self, fact_id: int) -> str:
+        with self._lock:
+            row = self._db.execute("SELECT text FROM facts WHERE id=?", (fact_id,)).fetchone()
+        return row["text"] if row else ""
 
     def facts(self, limit: int = 60) -> list[dict]:
         with self._lock:

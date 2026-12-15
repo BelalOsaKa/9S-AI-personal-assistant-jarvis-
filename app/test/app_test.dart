@@ -1,0 +1,407 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nines_app/api.dart';
+import 'package:nines_app/brain.dart';
+import 'package:nines_app/lists.dart';
+import 'package:nines_app/main.dart';
+import 'package:nines_app/rich_message.dart';
+import 'package:nines_app/settings.dart';
+import 'package:nines_app/shell.dart';
+import 'package:nines_app/store.dart';
+import 'package:nines_app/theme.dart';
+import 'package:nines_app/voice.dart';
+
+/// A 9S server in memory. Messages can also be added from "another device".
+class FakeApi extends NinesApi {
+  FakeApi() : super('http://localhost:1', '');
+
+  final List<Message> all = [];
+  final List<String> received = [];
+  double since = 0;
+  String answer = 'hi there';
+  Exception? down;
+
+  void add(String role, String text, {String channel = 'web'}) => all.add(Message(
+      id: all.length + 1, role: role, text: text, channel: channel, created: DateTime.now().millisecondsSinceEpoch / 1000));
+
+  @override
+  Future<List<String>> status() async => down != null ? throw down! : ['gemini'];
+
+  @override
+  Future<SyncResult> sync(int after) async =>
+      down != null ? throw down! : SyncResult(since, [for (final m in all) if (m.id > after && m.created > since) m]);
+
+  @override
+  Future<ChatReply> chat(String text, {bool spoken = false}) async {
+    received.add(text);
+    if (down != null) throw down!;
+    if (text.startsWith('/')) return ChatReply('command: $text', saved: false);
+    add('user', text);
+    add('assistant', answer);
+    return ChatReply(answer, saved: true);
+  }
+
+  String words = '';
+  bool named = true;
+
+  @override
+  Future<({String text, bool named})> hear(Uint8List sound) async => (text: words, named: named);
+
+  @override
+  Future<List<Reminder>> reminders() async => [Reminder(id: 1, text: 'أذاكر فيزيا', due: DateTime(2030, 1, 1, 20))];
+
+  @override
+  Future<List<Fact>> facts() async => [const Fact(1, 'Likes tea')];
+}
+
+class FakeShell extends Shell {
+  final List<String> notes = [];
+
+  @override
+  Future<void> notify(String title, String text) async => notes.add(text);
+}
+
+class FakeBrain extends Brain {
+  int starts = 0;
+
+  @override
+  Future<void> start(String folder) async => starts++;
+}
+
+class FakePort extends VoicePort {
+  final List<String> calls = [];
+  List<SpokenPart> said = [];
+  bool works = true;
+
+  void event(String name, [Object? value]) => onEvent!(name, value);
+
+  @override
+  void connect() {}
+  @override
+  bool get available => true;
+  @override
+  Future<bool> listen() async {
+    calls.add('listen');
+    return works;
+  }
+
+  @override
+  Future<void> finish() async => calls.add('finish');
+  @override
+  Future<void> cancel() async => calls.add('cancel');
+  @override
+  Future<bool> setWakeWord(bool on) async => on && works;
+  @override
+  Future<bool> hasShortcut() async => true;
+  @override
+  Future<void> speak(List<SpokenPart> parts) async {
+    calls.add('speak');
+    said = parts;
+  }
+
+  @override
+  Future<void> stopSpeaking() async => calls.add('stopSpeaking');
+}
+
+AppSettings tempSettings() => AppSettings(File('${Directory.systemTemp.createTempSync('nines').path}/settings.json'));
+
+void main() {
+  group('reading answers', () {
+    test('blocks', () {
+      final kinds = [
+        for (final b in parseBlocks('# Title\ntext\n- one\n2. two\n```py\n# code\n```\n\n▸ ⏰ Reminder set')) b.kind
+      ];
+      expect(kinds, [
+        BlockKind.heading,
+        BlockKind.text,
+        BlockKind.bullet,
+        BlockKind.bullet,
+        BlockKind.code,
+        BlockKind.note,
+      ]);
+      expect(parseBlocks('```\nnever closed').single.text, 'never closed');
+    });
+
+    test('bold, code and links', () {
+      final p = parseInline('see **the [docs](https://a.com/x)** or `code` at https://b.com/y?z=1.');
+      expect([for (final x in p) if (x.link != null) x.link], ['https://a.com/x', 'https://b.com/y?z=1']);
+      expect(p.firstWhere((x) => x.link == 'https://a.com/x').bold, isTrue);
+      expect(p.last.text, '.');
+      expect(parseInline('[x](javascript:alert(1))').every((x) => x.link == null), isTrue);
+    });
+
+    test('direction follows the first letter', () {
+      expect(directionOf('▸ ⏰ اتسجل تذكير #1'), TextDirection.rtl);
+      expect(directionOf('123 hello مرحبا'), TextDirection.ltr);
+      expect(directionOf('⚠️ Problem'), TextDirection.ltr);
+      expect(directionOf('⚠️ مشكلة'), TextDirection.rtl);
+    });
+  });
+
+  test('the password is never sent over the open internet', () {
+    for (final ok in ['http://localhost:8909', 'http://192.168.1.5:8909', 'http://100.101.2.3:8909', 'https://9s.example.com']) {
+      expect(addressProblem(ok), isNull, reason: ok);
+    }
+    for (final bad in ['http://9s.example.com', 'http://8.8.8.8', 'http://100.1.2.3', 'localhost:8909', 'ftp://x.com', '']) {
+      expect(addressProblem(bad), isNotNull, reason: bad);
+    }
+  });
+
+  test('reminder times', () {
+    final today = DateTime(2026, 12, 14, 23);
+    expect(formatDue(DateTime(2026, 12, 14, 9, 5), '', today), 'Today at 09:05');
+    expect(formatDue(DateTime(2026, 12, 15, 20), 'daily', today), 'Tomorrow at 20:00 · every day');
+    expect(formatDue(DateTime(2026, 12, 18, 20), '', today), 'Friday at 20:00');
+    expect(formatDue(DateTime(2027, 1, 1, 8), 'weekly', today), 'Friday 2027-01-01 at 08:00 · every week');
+  });
+
+  test('settings survive a restart and a damaged file', () {
+    final file = File('${Directory.systemTemp.createTempSync('nines').path}/a/settings.json');
+    AppSettings.load(file)
+      ..address = 'https://x.com'
+      ..lastSeen = 7
+      ..save();
+    expect(AppSettings.load(file).address, 'https://x.com');
+    expect(AppSettings.load(file).lastSeen, 7);
+    for (final broken in ['{nope', '[]', '{"address": 5}']) {
+      file.writeAsStringSync(broken);
+      expect(AppSettings.load(file).address, AppSettings.localAddress);
+    }
+  });
+
+  group('store', () {
+    late FakeApi api;
+    late FakeShell shell;
+    late FakeBrain brain;
+    late AppSettings settings;
+    late NinesStore store;
+
+    Future<void> begin() async {
+      store = NinesStore(settings, shell, brain: brain, connect: (_) => api)..start();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    setUp(() {
+      api = FakeApi();
+      shell = FakeShell();
+      brain = FakeBrain();
+      settings = tempSettings();
+    });
+    tearDown(() => store.dispose());
+
+    test('a message is shown once, and other devices join in', () async {
+      await begin();
+      expect(store.link, Link.online);
+      final sending = store.send('hello');
+      expect([for (final m in store.messages) m.text], ['hello']);
+      expect(store.thinking, isTrue);
+      await sending;
+      expect([for (final m in store.messages) m.text], ['hello', 'hi there']);
+      api.add('user', 'from my phone', channel: 'telegram');
+      await store.sync();
+      expect(store.messages.last.text, 'from my phone');
+    });
+
+    test('only new reminders notify', () async {
+      api.add('assistant', '🔔 old', channel: 'reminder');
+      await begin(); // a new device
+      expect(shell.notes, isEmpty);
+      api.add('assistant', '🔔 new', channel: 'reminder');
+      await store.sync();
+      await store.sync();
+      expect(shell.notes, ['🔔 new']);
+      store.dispose();
+      api.add('assistant', '🔔 while closed', channel: 'reminder');
+      await begin(); // the same device, started again
+      expect(shell.notes, ['🔔 new', '🔔 while closed']);
+    });
+
+    test('a new chat anywhere clears this one', () async {
+      await begin();
+      await store.send('hello');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      api.since = DateTime.now().millisecondsSinceEpoch / 1000;
+      await store.sync();
+      expect(store.messages, isEmpty);
+    });
+
+    test('yes or no is asked only for lines written by 9S itself', () async {
+      await begin();
+      api.answer = 'Shall I?\n• ⏳ Not done yet';
+      await store.send('delete it');
+      expect(store.asksForYes, isFalse);
+      api.answer = 'Ok.\n\n▸ ⏳ Not done yet. I need your OK:\n▸ ❓ Delete';
+      await store.send('delete it');
+      expect(store.asksForYes, isTrue);
+      api.answer = '✅ Done';
+      await store.send('yes');
+      expect(store.asksForYes, isFalse);
+    });
+
+    test('errors are shown and nothing is lost', () async {
+      await begin();
+      api.down = const SocketException('gone');
+      await store.send('hello');
+      expect([for (final m in store.messages) m.role], ['user', 'error']);
+      expect(store.thinking, isFalse);
+    });
+
+    test('a wrong password is not mistaken for being offline', () async {
+      api.down = const ApiException(401, 'Wrong or missing password.');
+      await begin();
+      expect(store.link, Link.locked);
+      expect(brain.starts, 0);
+    });
+
+    test('9S is started once when it is not running', () async {
+      final folder = Directory.systemTemp.createTempSync('brain').path;
+      File('$folder/nines/__main__.py').createSync(recursive: true);
+      File(Platform.isWindows ? '$folder/.venv/Scripts/pythonw.exe' : '$folder/.venv/bin/python').createSync(recursive: true);
+      settings.brainFolder = folder;
+      api.down = const SocketException('refused');
+      await begin();
+      expect(store.link, Link.waking);
+      await Future<void>.delayed(const Duration(milliseconds: 3200));
+      expect(brain.starts, 1);
+      api.down = null;
+      await Future<void>.delayed(const Duration(milliseconds: 3200));
+      expect(store.link, Link.online);
+    });
+  });
+
+  group('talking', () {
+    late FakeApi api;
+    late FakePort port;
+    late NinesStore store;
+    late Talk talk;
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+    Future<void> say(String words) async {
+      api.words = words;
+      port.event('heard', Uint8List(4));
+      await settle();
+    }
+
+    setUp(() async {
+      api = FakeApi();
+      port = FakePort();
+      store = NinesStore(tempSettings(), FakeShell(), brain: FakeBrain(), connect: (_) => api)..start();
+      await settle();
+      talk = Talk(store, port);
+    });
+    tearDown(() => store.dispose());
+
+    test('ask, answer aloud, and listen again after a question', () async {
+      await talk.press();
+      expect(talk.state, TalkState.listening);
+      port.event('level', 0.5);
+      expect(talk.level, 0.5);
+      api.answer = 'Tomorrow at 9. Anything else?';
+      await say('when is my exam');
+      expect(api.received, ['when is my exam']);
+      expect(talk.state, TalkState.speaking);
+      expect(port.said.single.text, 'Tomorrow at 9. Anything else?');
+      port.event('spoken');
+      await settle();
+      expect(talk.state, TalkState.listening);
+      await say('خلاص شكرا');
+      await say('خلاص');
+      expect(talk.state, TalkState.quiet);
+    });
+
+    test('a risky action never listens for yes by itself', () async {
+      api.answer = 'Shall I?\n\n▸ ⏳ Not done yet. I need your OK:\n▸ ❓ Delete it\n▸ Reply “yes” to do it?';
+      port.event('wake');
+      await say('delete it');
+      expect(talk.state, TalkState.speaking);
+      port.event('spoken');
+      await settle();
+      expect(talk.state, TalkState.quiet);
+      expect(port.calls, isNot(contains('listen')));
+    });
+
+    test('interrupting, silence and late answers', () async {
+      port.event('wake');
+      await say('tell me a story');
+      expect(talk.state, TalkState.speaking);
+      port.event('wake'); // "9S" while it speaks
+      expect(talk.state, TalkState.listening);
+      port.event('spoken'); // of the interrupted answer
+      expect(talk.state, TalkState.listening);
+      port.event('nothing');
+      expect(talk.state, TalkState.quiet);
+      port.event('wake');
+      await say(''); // only "9S": wait for the question
+      expect(talk.state, TalkState.listening);
+      await say('');
+      expect(talk.problem, isNotEmpty);
+      expect(api.received.length, 1);
+
+      api.named = false; // the TV said something like "9S"
+      port.event('wake');
+      await say('buy our new phone today');
+      expect(talk.state, TalkState.quiet);
+      expect(api.received.length, 1);
+      await talk.press(); // with the button, no name is needed
+      await say('hello');
+      expect(api.received.length, 2);
+      await talk.stop();
+
+      port.event('wake');
+      api.words = 'cancelled question';
+      port.event('heard', Uint8List(4));
+      await talk.stop();
+      await settle();
+      expect(talk.state, TalkState.quiet);
+      expect(api.received.length, 2);
+    });
+
+    test('no microphone, and the setting is not saved as on', () async {
+      port.works = false;
+      await talk.listen();
+      expect(talk.problem, contains('microphone'));
+      await talk.setWakeWord(true);
+      expect(store.settings.wakeWord, isFalse);
+    });
+
+    test('what is read aloud', () {
+      List<(String, bool)> read(String s) => [for (final p in speakable(s)) (p.text, p.arabic)];
+      expect(read("**Sure!** See [the docs](https://a.com) 🎉\n- one\n- two\n```\ncode\n```"),
+          [('Sure! See the docs. one. two', false)]);
+      expect(read('تمام، هفكرك.\n\n▸ ⏰ اتسجل تذكير #2'), [('تمام، هفكرك.', true)]);
+      expect(read('تمام\nOpen https://a.com/x?y=1 now'), [('تمام', true), ('Open the link now', false)]);
+      expect(read('Ok.\n\n▸ ⚠️ No reminder was set.').single.$1, 'Ok. No reminder was set.');
+      expect(read('word ' * 400).single.$1, 'The rest is on the screen.');
+      expect(read('🎉'), isEmpty);
+    });
+  });
+
+  testWidgets('every page opens, wide and narrow', (tester) async {
+    final api = FakeApi()
+      ..add('user', 'ازيك')
+      ..add('assistant', 'أهلاً **بيك**\n\n▸ ⏳ لسه ما اتنفذش، محتاج موافقتك:\n▸ ❓ مسح\n▸ اكتب «نعم» عشان أنفذ، أو «لا» عشان ألغي.');
+    final store = NinesStore(tempSettings(), FakeShell(), brain: FakeBrain(), connect: (_) => api)..start();
+    for (final size in const [Size(1080, 760), Size(420, 560)]) {
+      tester.view
+        ..physicalSize = size
+        ..devicePixelRatio = 1;
+      await tester.pumpWidget(NinesApp(store, Talk(store, FakePort())));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('نعم، نفّذ'), findsOneWidget);
+      for (final (page, expected) in [('Reminders', 'أذاكر فيزيا'), ('Memory', 'Likes tea'), ('Settings', '9S address')]) {
+        await tester.tap(find.text(page).first);
+        await tester.pumpAndSettle();
+        expect(find.text(expected), findsOneWidget, reason: '$page at $size');
+      }
+      await tester.tap(find.text('Chat').first);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('نعم، نفّذ'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.received, ['نعم']);
+    tester.view.reset();
+    store.dispose();
+  });
+}

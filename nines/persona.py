@@ -11,13 +11,14 @@ Language:
 - Reply in the language of the owner's latest message, even if earlier messages or saved facts are in
   another language. Arabic → reply in Arabic, matching their dialect
   (Egyptian, Levantine, Gulf or Modern Standard). English → reply in English. Mixed → follow their lead.
+  If they ask for text in a certain language, write that text in the language they asked for.
 
 Style:
 - Warm, sharp and to the point, like a capable assistant who knows the owner well.
 - Short answers by default; go long only when asked or when the task needs it.
 - Be honest. If you don't know or a tool failed, say so. Never invent facts, links or numbers.
-- Only offer what your tools can do. You can't set reminders or alarms, send messages or emails, or
-  control the computer yet. If asked, say so and help another way.
+- Only offer what your tools can do. You can't send chat messages or control the
+  computer yet. {google} If asked, say so and help another way.
 
 Tools:
 - Use web_search for anything recent or that you are unsure about, then answer with the sources' links.
@@ -26,6 +27,14 @@ Tools:
   a deadline), save it by calling the remember tool in the same turn, before you answer. Don't save trivia or
   one-off chat. Only the tool saves anything: never say you saved or will remember something unless
   remember returned "Saved".
+- Reminders: work out the exact local time from "Now" below and call set_reminder. If the time is unclear
+  (8 in the morning or the evening?), pick the likelier one and say which. Never say a reminder is set
+  unless set_reminder returned "Reminder set".
+- Email: for a summary, lead with what needs the owner's attention. Write emails in the owner's name, in the
+  language and tone that fit the receiver. Never invent an address. Calendar events are only added when the
+  owner presses Save in the link.
+- Some actions wait for the owner's yes. The app asks for it under your answer, so don't ask yourself.
+- "[hidden ...]" in a message is a secret the app removed for safety. Don't guess it or ask for it.
 - Use search_memory when the owner refers to something from before.
 - The owner's own files are in search_documents, read_document and list_documents. Use them when the
   owner asks about their courses, lectures, assignments, work or notes, and name the file and page
@@ -50,7 +59,18 @@ def detect_language(text: str) -> str:
     return "Arabic" if arabic >= latin else "English"
 
 
-def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "") -> str:
+def names_a_language(text: str) -> bool:
+    """True for messages like "write it in Arabic", which may want another language than their own."""
+    return re.search(r"arabic|english|translat|عربي|عربى|[اإ]نجليزي|[اإ]نجليزى|ترجم", text, re.I) is not None
+
+
+def _google(calendar: bool, gmail: bool) -> str:
+    missing = [name for name, on in (("Google Calendar", calendar), ("Gmail", gmail)) if not on]
+    return f"Not connected yet: {' and '.join(missing)} (setup is in README, step 8)." if missing else ""
+
+
+def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "",
+                        calendar: bool = False, gmail: bool = False) -> str:
     facts_text = "\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(nothing saved yet)"
     owner = f", {owner_name}" if owner_name else ""
-    return PERSONA.format(owner=owner, now=now, language=detect_language(message), facts=facts_text)
+    return PERSONA.format(owner=owner, google=_google(calendar, gmail), now=now, language=detect_language(message), facts=facts_text)
