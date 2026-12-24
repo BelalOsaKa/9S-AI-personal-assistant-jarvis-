@@ -49,6 +49,7 @@ class Settings:
     calendar_urls: list[str] = field(default_factory=list)
     gmail_address: str = ""
     gmail_password: str = ""
+    tavily_key: str = ""
     briefing_time: str = ""
     computer_control: bool = False
     all_drives: bool = True
@@ -92,6 +93,7 @@ def load_settings() -> Settings:
         docs_dirs=[ROOT / "documents",
                    *(Path(d.strip().strip('"')) for d in _env("DOCS_DIRS").split(";") if d.strip())],
         calendar_urls=_env("GOOGLE_CALENDAR_ICS").replace(";", " ").split(),
+        tavily_key=_env("TAVILY_API_KEY"),
         gmail_address=_env("GMAIL_ADDRESS"),
         gmail_password=_env("GMAIL_APP_PASSWORD"),
         briefing_time=_env("BRIEFING_TIME", "08:00"),

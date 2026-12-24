@@ -84,6 +84,25 @@ class FakeApi extends NinesApi {
         const Fact(2, 'Keep answers short', topic: 'rule'),
         const Fact(3, 'An old one'),
       ];
+  final List<String> studied = [];
+  final Map<int, int> updates = {};
+  @override
+  Future<(List<Topic>, String)> topics() async => (
+        [
+          Topic(1, 'خلايا البيروفسكايت',
+              overview: 'مادة بتحول الضوء لكهرباء.',
+              studied: DateTime(2026, 12, 24),
+              notes: const ['كفاءتها عالية.'],
+              sources: const [(title: 'Perovskite', url: 'https://en.wikipedia.org/wiki/Perovskite')]),
+          for (final (i, t) in studied.indexed) Topic(i + 2, t, status: 'studying'),
+        ],
+        'Reading'
+      );
+  @override
+  Future<void> study(String topic) async => studied.add(topic);
+  @override
+  Future<void> updateTopic(int id, int every) async => updates[id] = every;
+
   final Map<int, String> changed = {};
   @override
   Future<void> changeFact(int id, String text) async => changed[id] = text;
@@ -743,6 +762,25 @@ void main() {
     await tester.tap(find.text('Interview me'));
     await tester.pumpAndSettle();
     expect(api.received.last, '/interview');
+
+    await tester.tap(find.text('Knowledge').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'solar cells');
+    await tester.tap(find.text('Study'));
+    await tester.pumpAndSettle();
+    expect(api.studied, ['solar cells']);
+    expect(find.text('Reading…'), findsOneWidget);
+    await tester.tap(find.text('خلايا البيروفسكايت'));
+    await tester.pumpAndSettle();
+    expect(find.text('مادة بتحول الضوء لكهرباء.'), findsOneWidget);
+    expect(find.textContaining('en.wikipedia.org'), findsOneWidget);
+    await tester.ensureVisible(find.text("Don't update"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Don't update"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update every week').last);
+    await tester.pumpAndSettle();
+    expect(api.updates, {1: 7});
     tester.view.reset();
     store.dispose();
   });

@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .study import speaks_arabic
 from .agent import CONVERSATION, Agent
 from .config import Settings, load_settings
 from .speech import MAX_BYTES, SpeechError
@@ -34,6 +35,14 @@ class ChatIn(BaseModel):
 
 class FactIn(BaseModel):
     text: str = Field(min_length=1, max_length=400)
+
+
+class TopicIn(BaseModel):
+    topic: str = Field(min_length=2, max_length=500)
+
+
+class EveryIn(BaseModel):
+    every: int
 
 
 class VoiceIn(BaseModel):
@@ -180,6 +189,46 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
         if not agent.memory.delete_fact(fact_id):
             raise HTTPException(404, "That fact is already gone.")
         agent.tools.log.add("app", "forget", {"fact_id": fact_id}, "done by owner")
+        return {"ok": True}
+
+    def studies(request: Request):
+        study = request.app.state.agent.study
+        if not study:
+            raise HTTPException(404, "Studying is off.")
+        return study
+
+    @app.get("/api/topics", dependencies=[Depends(check_auth)])
+    async def topics(request: Request):
+        study = studies(request)
+        return {"topics": study.topics(), "now": study.now}
+
+    @app.post("/api/topics", dependencies=[Depends(check_auth)])
+    async def add_topic(body: TopicIn, request: Request):
+        agent = request.app.state.agent
+        try:
+            name, _ = studies(request).add(agent.redactor.clean(body.topic), speaks_arabic(body.topic))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        agent.tools.log.add("app", "study_topic", {"topic": name}, "done by owner")
+        return {"name": name}
+
+    @app.put("/api/topics/{topic_id}", dependencies=[Depends(check_auth)])
+    async def change_topic(topic_id: int, body: EveryIn, request: Request):
+        if not studies(request).set_every(topic_id, body.every):
+            raise HTTPException(404, "That topic is gone.")
+        return {"ok": True}
+
+    @app.post("/api/topics/{topic_id}/again", dependencies=[Depends(check_auth)])
+    async def study_again(topic_id: int, request: Request):
+        if not studies(request).again(topic_id):
+            raise HTTPException(404, "That topic is gone.")
+        return {"ok": True}
+
+    @app.delete("/api/topics/{topic_id}", dependencies=[Depends(check_auth)])
+    async def delete_topic(topic_id: int, request: Request):
+        if not studies(request).delete(topic_id):
+            raise HTTPException(404, "That topic is already gone.")
+        request.app.state.agent.tools.log.add("app", "delete_topic", {"topic_id": topic_id}, "done by owner")
         return {"ok": True}
 
     @app.get("/")

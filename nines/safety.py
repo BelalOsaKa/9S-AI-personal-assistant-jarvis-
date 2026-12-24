@@ -133,6 +133,7 @@ class Turn:
     steps: list[str] = field(default_factory=list)  # what was done there
     receipts: list[str] = field(default_factory=list)  # shown to the owner, written by code
     pending: list[Pending] = field(default_factory=list)
+    sources: list[tuple[str, str]] = field(default_factory=list)  # title and link of what it remembered
 
 
 _PROMISE = re.compile(

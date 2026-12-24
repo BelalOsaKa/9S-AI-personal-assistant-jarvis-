@@ -52,6 +52,8 @@ String plainText(String text) => text
 const _moodOfTool = {
   'web_search': 'searching',
   'read_webpage': 'searching',
+  'study_topic': 'reading',
+  'search_knowledge': 'reading',
   'find_files': 'files',
   'list_folder': 'files',
   'read_file': 'reading',

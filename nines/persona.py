@@ -25,7 +25,7 @@ Tools:
   What you remember is old. Always search first for the weather, news, prices, sports results, and who or what is
   the latest, last, current or newest, even if you think you know.
 - Use read_webpage to read a page in detail.
-- When the owner tells you something lasting about themselves (a preference, a person, a goal, a habit,
+{studied}- When the owner tells you something lasting about themselves (a preference, a person, a goal, a habit,
   a deadline), save it by calling the remember tool in the same turn, before you answer. Don't save trivia or
   one-off chat. Only the tool saves anything: never say you saved or will remember something unless
   remember returned "Saved". When they correct something you know, call update_fact with its id. When they correct
@@ -93,10 +93,12 @@ SCREEN = """
 
 def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "",
                         calendar: bool = False, gmail: bool = False, computer: bool = False,
-                        screen: bool = False) -> str:
+                        screen: bool = False, studied: list[str] | None = None) -> str:
     def listed(rules: bool) -> str:
         return "\n".join(f"#{f['id']}: {f['text']}" for f in facts if (f.get("topic") == "rule") == rules) or "(nothing saved yet)"
     owner = f", {owner_name}" if owner_name else ""
-    return PERSONA.format(owner=owner, google=_google(calendar, gmail), now=now,
+    known = ("" if not studied else "- You studied these topics on the internet: " + "; ".join(studied) + ".\n  When a question is "
+             "about one of them, call search_knowledge first and answer from it. Use web_search only for what it doesn't have.\n")
+    return PERSONA.format(owner=owner, studied=known, google=_google(calendar, gmail), now=now,
                           computer=COMPUTER.format(screen=SCREEN if screen else " You can't close apps, click or type.") if computer else "You can't control the computer.",
                           language=detect_language(message), facts=listed(False), rules=listed(True))

@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import ipaddress
 import json
+import logging
 import re
 import socket
 import time
@@ -21,6 +22,7 @@ from bs4 import BeautifulSoup
 
 from .computer import KINDS, MEDIA_KEYS, Computer, ComputerError
 from .documents import Documents
+from .study import Study, speaks_arabic, started
 from .google import Calendar, Gmail, GoogleError, add_event_link
 from .memory import Memory
 from .orders import may_drive, may_look
@@ -29,6 +31,7 @@ from .safety import ActionLog, Pending, Redactor, Turn, link_was_seen
 from .screen import Screen
 from .training import TOPICS
 
+log = logging.getLogger("nines.tools")
 ToolFn = Callable[..., Awaitable[str]]
 
 MAX_PAGE_CHARS = 8000
@@ -89,8 +92,11 @@ class Toolbox:
     def __init__(self, memory: Memory, timezone: str = "UTC",
                  client: httpx.AsyncClient | None = None, documents: Documents | None = None,
                  calendar: Calendar | None = None, gmail: Gmail | None = None,
-                 computer: Computer | None = None, screen: Screen | None = None):
+                 computer: Computer | None = None, screen: Screen | None = None,
+                 study: Study | None = None, tavily_key: str = ""):
+        self.tavily_key = tavily_key
         self.memory = memory
+        self.study = study
         self.documents = documents
         self.calendar = calendar
         self.gmail = gmail
@@ -255,6 +261,16 @@ class Toolbox:
                 ["subject", "body"]), self.send_email, confirm=self._confirm_email)
         if self.computer:
             self._register_computer()
+        if self.study:
+            self.register(_schema(
+                "study_topic", "Study a topic on the internet in the background, from several good pages, and remember it for "
+                "later. Only when the owner tells you to study, learn or follow a topic. For a question, use web_search.",
+                {"topic": {"type": "string", "description": "The topic, in the owner's words"}}, ["topic"]),
+                self.study_topic, confirm=self._confirm_study, confirm_always=False)
+            self.register(_schema(
+                "search_knowledge", "Search what you studied on the internet earlier. Returns notes with their links.",
+                {"query": {"type": "string", "description": "A few words or a question"}}, ["query"]),
+                self.search_knowledge, outside=True)
         if self.documents is None:
             return
         self.register(_schema(
@@ -272,13 +288,7 @@ class Toolbox:
             "list_documents", "List the names of the owner's documents.", {}, []), self.list_documents)
 
     async def web_search(self, query: str, max_results: int = 5) -> str:
-        from ddgs import DDGS
-
         n = max(1, min(int(max_results or 5), 10))
-
-        def search(backend: str) -> list[dict]:
-            found = DDGS(timeout=7).text(query, max_results=n + 3, backend=backend)
-            return [r for r in found if str(r.get("href", "")).startswith(("http://", "https://"))][:n]
 
         async def headlines() -> list[dict]:
             arabic = re.search("[\u0600-\u06ff]", query)
@@ -288,7 +298,29 @@ class Toolbox:
             feed.raise_for_status()
             return read_news(feed.content, n)
 
+        end = time.monotonic() + SEARCH_SECONDS
         news = asyncio.create_task(headlines())
+        results = await self.find_pages(query, n)
+        await asyncio.wait([news], timeout=max(0.0, min(2.0, end - time.monotonic())))
+        if news.done() and not news.exception():
+            results = results + news.result()
+        news.cancel()
+        if not results:
+            return "Searching isn't working right now. Don't search again: tell the owner."
+        return "\n\n".join(
+            f"[{i}] {r.get('title', '')}\n{r.get('href', '')}\n{r.get('body', '')}"
+            for i, r in enumerate(results, 1))
+
+    async def find_pages(self, query: str, n: int) -> list[dict]:
+        """Search results with title, href, body and maybe the page's text. Empty if searching doesn't work."""
+        if self.tavily_key and (found := await self._tavily(query, n)):
+            return found
+        from ddgs import DDGS
+
+        def search(backend: str) -> list[dict]:
+            found = DDGS(timeout=7).text(query, max_results=n + 3, backend=backend)
+            return [r for r in found if str(r.get("href", "")).startswith(("http://", "https://"))][:n]
+
         # Free search engines often block or hang, so the first one with an answer wins.
         waiting = list(SEARCH_BACKENDS)
         running: set[asyncio.Task] = set()
@@ -304,24 +336,41 @@ class Toolbox:
                     results = results or task.result()
         for task in running:
             task.cancel()
-        await asyncio.wait([news], timeout=max(0.0, min(2.0, end - time.monotonic())))
-        if news.done() and not news.exception():
-            results = results + news.result()
-        news.cancel()
-        if not results:
-            return "Searching isn't working right now. Don't search again: tell the owner."
-        return "\n\n".join(
-            f"[{i}] {r.get('title', '')}\n{r.get('href', '')}\n{r.get('body', '')}"
-            for i, r in enumerate(results, 1))
+        return results
+
+    async def _tavily(self, query: str, n: int) -> list[dict]:
+        """An official search service, so it isn't blocked like the free engines. 1,000 free searches a month."""
+        try:
+            resp = await self.client.post(
+                "https://api.tavily.com/search", timeout=SEARCH_SECONDS, headers={"Authorization": f"Bearer {self.tavily_key}"},
+                json={"query": query, "max_results": n, "search_depth": "basic", "include_raw_content": "text"})
+            resp.raise_for_status()
+            return [{"title": str(r.get("title") or ""), "href": r["url"], "body": str(r.get("content") or "")[:400],
+                     "text": str(r.get("raw_content") or "")}
+                    for r in resp.json()["results"] if str(r.get("url", "")).startswith(("http://", "https://"))]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Tavily search failed: %s", getattr(getattr(exc, "response", None), "status_code", type(exc).__name__))
+            return []
 
     async def read_webpage(self, url: str) -> str:
+        if urlparse(url).scheme in ("http", "https") and not link_was_seen(url, self.turn.seen):
+            return ("Error: this link is not from the owner or from a search, so it was not opened. "
+                    "Use web_search to find the page.")
+        page = await self.page(url)
+        return page if isinstance(page, str) else "Title: {}\nURL: {}\n\n{}".format(*page)
+
+    async def page(self, url: str, longest: int = MAX_PAGE_CHARS) -> tuple[str, str, str] | str:
+        """Title, address and text of a public page, or what went wrong."""
+        try:
+            return await self._page(url, longest)
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+            return f"Error: the page can't be reached ({type(exc).__name__})."
+
+    async def _page(self, url: str, longest: int) -> tuple[str, str, str] | str:
         for hop in range(5):  # follow redirects ourselves, checking every hop
             parsed = urlparse(url)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 return "Error: only http(s) links can be read."
-            if hop == 0 and not link_was_seen(url, self.turn.seen):
-                return ("Error: this link is not from the owner or from a search, so it was not opened. "
-                        "Use web_search to find the page.")
             if not await asyncio.to_thread(_is_public_host, parsed.hostname):
                 return "Error: that address is private or local and can't be read."
             resp = await self.client.get(url, timeout=20)
@@ -341,9 +390,30 @@ class Toolbox:
             tag.decompose()
         title = soup.title.get_text(strip=True) if soup.title else ""
         text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
-        if len(text) > MAX_PAGE_CHARS:
-            text = text[:MAX_PAGE_CHARS] + "\n[...cut...]"
-        return f"Title: {title}\nURL: {url}\n\n{text}"
+        if len(text) > longest:
+            text = text[:longest] + "\n[...cut...]"
+        return title, url.split("#")[0], text
+
+    # ---- studying ----
+    def _confirm_study(self, topic: str) -> str:
+        return f"أذاكر من النت: {topic}" if self.turn.arabic else f"Study on the internet: {topic}"
+
+    async def study_topic(self, topic: str) -> str:
+        name, before = self.study.add(topic, speaks_arabic(topic, self.turn.arabic))
+        return "Started in the background. Say this to the owner: " + started(name, before, self.turn.arabic)
+
+    async def search_knowledge(self, query: str) -> str:
+        hits = await asyncio.to_thread(self.study.search, query)
+        if not hits:
+            return "You haven't studied anything about that."
+        lines, shown = [], set()
+        for h in hits:
+            if h["topic"] not in shown:
+                shown.add(h["topic"])
+                day = datetime.fromtimestamp(h["studied"], self.tz).strftime("%Y-%m-%d")
+                lines.append(f"Topic: {h['topic']} (studied {day})\nOverview: {h['overview']}")
+        self.turn.sources += [s for s in dict.fromkeys((h["title"], h["url"]) for h in hits) if s not in self.turn.sources]
+        return "\n".join(lines) + "\n\nNotes:\n" + "\n".join(f"- {h['text']} ({h['url']})" for h in hits)
 
     # ---- this computer ----
     def _register_computer(self) -> None:

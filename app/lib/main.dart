@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'avatar.dart';
 import 'chat_page.dart';
+import 'knowledge_page.dart';
 import 'lists.dart';
 import 'settings.dart';
 import 'settings_page.dart';
@@ -61,6 +62,7 @@ class _HomeState extends State<Home> {
     (Icons.chat_bubble_outline_rounded, 'Chat'),
     (Icons.alarm_rounded, 'Reminders'),
     (Icons.bookmark_border_rounded, 'Memory'),
+    (Icons.school_outlined, 'Knowledge'),
     (Icons.tune_rounded, 'Settings'),
   ];
 
@@ -79,7 +81,8 @@ class _HomeState extends State<Home> {
       Offstage(offstage: _page != 0, child: TickerMode(enabled: _page == 0, child: ChatPage(widget.store, widget.talk))),
       if (_page == 1) RemindersPage(widget.store),
       if (_page == 2) MemoryPage(widget.store, say: _say),
-      if (_page == 3) SettingsPage(widget.store, widget.talk, widget.avatar),
+      if (_page == 3) KnowledgePage(widget.store),
+      if (_page == 4) SettingsPage(widget.store, widget.talk, widget.avatar),
     ]);
     return Scaffold(
       body: SafeArea(

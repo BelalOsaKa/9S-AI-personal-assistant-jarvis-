@@ -22,6 +22,7 @@ from .persona import build_system_prompt, detect_language, names_a_language
 from .screen import Screen
 from .safety import APPROVAL_SECONDS, Pending, Redactor, Turn, promises_reminder, yes_or_no
 from .speech import Speech
+from .study import Study, link, speaks_arabic, started, wants_study
 from .voice import Voice
 from .tools import SCREEN_ACTIONS, Toolbox, time_zone
 from .training import Trainer
@@ -67,10 +68,11 @@ class Agent:
         self.tools = tools
         self.documents = tools.documents
         self.reminders = tools.reminders
+        self.study = tools.study
         # 9S's own keys must never reach an AI or the log.
         self.redactor = Redactor([*(p.api_key for p in settings.providers.values()),
                                   settings.telegram_token, settings.web_token, *settings.calendar_urls,
-                                  settings.gmail_password, settings.gmail_password.replace(" ", "")])
+                                  settings.tavily_key, settings.gmail_password, settings.gmail_password.replace(" ", "")])
         router.redactor = tools.log.redactor = self.redactor
         self.speech = Speech(settings.providers, router.client)
         self.voice = Voice(settings.providers, router.client)
@@ -86,6 +88,9 @@ class Agent:
         self._reminder_task: asyncio.Task | None = None
         self._briefing_task: asyncio.Task | None = None
         self._learning_task: asyncio.Task | None = None
+        self._study_task: asyncio.Task | None = None
+        if self.study:
+            self.study.router, self.study.tools, self.study.busy = router, tools, self._lock.locked
 
     @classmethod
     def create(cls, settings: Settings | None = None) -> "Agent":
@@ -93,8 +98,10 @@ class Agent:
         memory = Memory(settings.data_dir / "9s.db")
         router = Router(settings.providers, settings.smart_order, settings.fast_order)
         tz = time_zone(settings.timezone)
+        documents = create_documents(settings)
         tools = Toolbox(
-            memory, settings.timezone, documents=create_documents(settings),
+            memory, settings.timezone, documents=documents,
+            study=Study(settings.data_dir / "study.db", documents.embedder), tavily_key=settings.tavily_key,
             calendar=Calendar(settings.calendar_urls, tz) if settings.calendar_urls else None,
             gmail=Gmail(settings.gmail_address, settings.gmail_password, tz, settings.owner_name)
             if settings.gmail_address and settings.gmail_password else None,
@@ -112,6 +119,8 @@ class Agent:
         self._briefing_task = asyncio.create_task(self._watch_briefing())
         if self.settings.learn_from_chats:
             self._learning_task = asyncio.create_task(self._keep_learning())
+        if self.study:
+            self._study_task = asyncio.create_task(self._keep_studying())
         self.start_indexing()
 
     @property
@@ -146,6 +155,24 @@ class Agent:
             except Exception:
                 log.exception("learning failed")
                 await asyncio.sleep(1800)
+
+    async def _keep_studying(self) -> None:
+        while True:
+            self.study.wake.clear()
+            try:
+                text = await self.study.work()
+                if text:
+                    self.reminders.deliver(CONVERSATION, text, self._telegram)
+                    if self.on_reminder:
+                        self.on_reminder(text)
+                    continue  # there may be another topic
+            except Exception:
+                log.exception("studying failed")
+                await asyncio.sleep(300)
+            try:
+                await asyncio.wait_for(self.study.wake.wait(), 60)
+            except TimeoutError:
+                pass
 
     def _speaks_arabic(self) -> bool:
         """The language of the owner's last real message."""
@@ -203,6 +230,12 @@ class Agent:
             lines = [f"{self.reminders.when(a['created'])} · {a['tool']} · {a['status']} · {a['args'][:120]}"
                      for a in self.tools.log.recent()]
             return "\n".join(lines) or "I haven't done anything yet.", "", mode
+        if lower.startswith("/study") and self.study and lower[6:7] in ("", " "):
+            topic = stripped[6:].strip()
+            if not topic:
+                listing = "\n".join("📚 " + name for name in self.study.names())
+                return listing or "I haven't studied anything yet. Try: /study how solar cells work", "", mode
+            return self._start_study(topic, speaks_arabic(topic)), "", mode
         if lower == "/docs" and self.documents:
             return self.documents.status(), "", mode
         if lower == "/index" and self.documents:
@@ -214,6 +247,13 @@ class Agent:
             if lower.startswith(prefix + " ") or lower == prefix:
                 return None, stripped[len(prefix):].strip(), prefix[1:]
         return None, stripped, mode
+
+    def _start_study(self, topic: str, arabic: bool) -> str:
+        try:
+            name, before = self.study.add(self.redactor.clean(topic), arabic)
+        except ValueError as exc:
+            return f"⚠️ {exc}"
+        return started(name, before, arabic)
 
     async def _answer_pending(self, text: str, channel: str) -> tuple[Answer | None, str]:
         """Handle a yes or no to prepared actions. Returns (answer or None, note for the AI)."""
@@ -357,13 +397,17 @@ class Agent:
                 turn.receipts += said.notes
                 turn.arabic = arabic
                 return self._keep(text, said.text, turn, channel, hid_secret, said.provider, ["remember"] if said.notes else [])
+            if self.study and not self.trainer.waiting(channel) and (topic := wants_study(text)):
+                turn.arabic = speaks_arabic(text)
+                return self._keep(text, self._start_study(topic, turn.arabic), turn, channel, hid_secret, "", ["study_topic"])
             turn.receipts += self.trainer.news(turn.arabic)
             if waiting := self.trainer.waiting(channel):
                 turn.receipts.append(("🎤 سؤالي لسه مستنيك: " if turn.arabic else "🎤 My question is still open: ") + waiting)
 
         now = await self.tools.get_datetime()
         system = build_system_prompt(now, self.memory.facts_for(text), self.settings.owner_name, text,
-                                     bool(self.tools.calendar), bool(self.tools.gmail), bool(self.tools.computer), bool(self.tools.screen)) + note
+                                     bool(self.tools.calendar), bool(self.tools.gmail), bool(self.tools.computer), bool(self.tools.screen),
+                                     self.study.names() if self.study else None) + note
         # After a switch between Arabic and English, small models keep using the old language
         # unless told right next to the message.
         language = detect_language(text)
@@ -487,6 +531,8 @@ class Agent:
         if nothing_done(answer) and not resumed and not stopped:
             turn.receipts.append("⚠️ ما اتعملش أي حاجة على الجهاز." if turn.arabic else
                                  "⚠️ Nothing was done on the computer.")
+        if turn.sources and not {"web_search", "read_webpage"} & set(used) and not any(url in answer for _, url in turn.sources):  # the links, if the AI left them out
+            turn.receipts.append("📚 " + " · ".join(link(*s) for s in turn.sources[:3]))
         return self._keep(text, answer, turn, channel, hid_secret, provider, used)
 
     def _is_on_screen(self, name: str) -> bool:
@@ -512,9 +558,13 @@ class Agent:
         return Answer(answer, provider, used, saved=True)
 
     async def aclose(self) -> None:
-        for task in (self._index_task, self._reminder_task, self._briefing_task, self._learning_task):
+        for task in (self._index_task, self._reminder_task, self._briefing_task, self._learning_task, self._study_task):
             if task:
                 task.cancel()
+        if self.study:
+            if self._study_task:
+                await asyncio.wait([self._study_task], timeout=5)
+            self.study.close()
         if self.documents:
             await asyncio.to_thread(self.documents.close)
         await self.router.aclose()
@@ -531,6 +581,7 @@ Commands:
 /briefing — your day: events, reminders, new emails
 /interview — I ask you a few questions to know you better
 /quiz — I test how well I know you
+/study <topic> — I study it on the internet and remember it, with links
 /reminders — what I'll remind you about
 /log — what I did recently
 /docs — which of your documents I can search

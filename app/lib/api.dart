@@ -58,6 +58,22 @@ class Training {
   final int questionsLeft;
 }
 
+/// Something 9S studied on the internet.
+class Topic {
+  const Topic(this.id, this.name,
+      {this.status = 'ready', this.problem = '', this.overview = '', this.every = 0, this.studied, this.notes = const [], this.sources = const []});
+
+  final int id;
+  final String name;
+  final String status; // waiting, studying, ready or failed
+  final String problem;
+  final String overview;
+  final int every; // days between updates, 0 for never
+  final DateTime? studied;
+  final List<String> notes;
+  final List<({String title, String url})> sources;
+}
+
 class SyncResult {
   const SyncResult(this.since, this.messages);
 
@@ -242,6 +258,35 @@ class NinesApi {
         )
     ], data['questions_left'] as int);
   }
+
+  /// The topics, and what is being done now, such as "Reading".
+  Future<(List<Topic>, String)> topics() async {
+    final data = await _send('GET', '/api/topics') as Map;
+    return (
+      [
+        for (final t in data['topics'] as List)
+          Topic(
+            t['id'] as int,
+            t['name'] as String,
+            status: t['status'] as String,
+            problem: t['problem'] as String,
+            overview: t['overview'] as String,
+            every: t['every'] as int,
+            studied: (t['studied'] as num) == 0
+                ? null
+                : DateTime.fromMillisecondsSinceEpoch(((t['studied'] as num) * 1000).round()),
+            notes: [for (final n in t['notes'] as List) n as String],
+            sources: [for (final s in t['sources'] as List) (title: s['title'] as String, url: s['url'] as String)],
+          )
+      ],
+      data['now'] as String
+    );
+  }
+
+  Future<void> study(String topic) => _send('POST', '/api/topics', body: {'topic': topic});
+  Future<void> studyAgain(int id) => _send('POST', '/api/topics/$id/again');
+  Future<void> updateTopic(int id, int every) => _send('PUT', '/api/topics/$id', body: {'every': every});
+  Future<void> deleteTopic(int id) => _send('DELETE', '/api/topics/$id');
 
   Future<void> deleteFact(int id) => _send('DELETE', '/api/facts/$id');
 

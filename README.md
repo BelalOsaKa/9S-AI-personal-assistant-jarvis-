@@ -206,6 +206,7 @@ attention. Set the time with `BRIEFING_TIME=08:00` in `.env` (empty = off), or t
 | `/index` | Check your folders for new documents now |
 | `/interview` | 9S asks you a few questions to know you better |
 | `/quiz` | 9S tests how well it knows you |
+| `/study <topic>` | 9S studies it on the internet; without a topic, it lists what it studied |
 | `/reset` | Fresh conversation (facts are kept) |
 | `/help` | Help |
 
@@ -231,6 +232,22 @@ The app's tests: `cd app`, then `flutter test`.
 - **Habits:** when it has opened an app or website for you at the same time of day on four different days, it notes that.
 - **It is all on the Memory page,** where you can correct or delete it. It is saved on your computer, and the part that fits
   your message goes to the AI with it. 9S isn't meant to note health, religion, politics or passwords from your chats.
+
+## Studying topics on the internet
+
+Say "study how solar cells work" or "ذاكر موضوع مرشح كالمان", or use the **Knowledge** page. You can also give links:
+"study https://...". 9S works in the background, usually for less than a minute, and tells you when it is done.
+
+- It reads up to five pages, from encyclopedias, universities and official sites where it can, and writes short notes.
+- A note is kept only if the words it is based on are really on that page. This stops most invented facts, not all: for
+  important things, open the source.
+- Later it answers from these notes and shows the links. The notes are in `data/study.db` on your computer.
+- News, software and similar topics are read again every week, slower ones every month, at most one topic a day. You only
+  hear about it if something is new. You can change this for each topic on the Knowledge page.
+- **Searching:** the free search engines sometimes refuse automatic searches for some hours, and then 9S tries again later.
+  A free [Tavily](https://app.tavily.com) key (1,000 searches a month, no card) avoids that: put it in `.env` as
+  `TAVILY_API_KEY=...` and restart 9S. The search words then go to Tavily.
+- It can't read videos, PDFs on websites, or pages that need a login. Some sites, such as Wikipedia, may refuse 9S.
 
 ## Talking to 9S
 
@@ -341,7 +358,7 @@ Without pictures in `data/avatar`, 9S works the same, only without the character
 - [x] **Phase 9: better voices.** Natural male voices, above all Egyptian Arabic, that stay free
 - [x] **Phase 10: knows you.** 9S interviews you, learns from your corrections and habits, and tests how well it
   knows you. You can see, correct and delete everything it learned
-- [ ] **Phase 11: learns from the internet.** Give it a topic, and it reads good sources, keeps what it learned with
+- [x] **Phase 11: learns from the internet.** Give it a topic, and it reads good sources, keeps what it learned with
   links, and keeps it up to date
 - [ ] **Phase 12: acts by itself.** Tasks with several steps, routines, and useful warnings before you ask
 
