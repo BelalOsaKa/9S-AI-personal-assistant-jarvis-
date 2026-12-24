@@ -7,10 +7,12 @@ import ipaddress
 import json
 import re
 import socket
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Awaitable, Callable
 from urllib.parse import urlparse
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -26,6 +28,8 @@ ToolFn = Callable[..., Awaitable[str]]
 
 MAX_PAGE_CHARS = 8000
 SEARCH_BACKENDS = ("yahoo", "duckduckgo", "startpage", "mojeek", "brave")
+SEARCH_HEDGE = 2.0  # if a search engine hasn't answered by then, ask the next one too
+SEARCH_SECONDS = 8.0  # for the whole search
 
 
 def time_zone(name: str) -> ZoneInfo:
@@ -63,6 +67,13 @@ class Tool:
     outside: bool = False  # the result comes from web pages or files, so it isn't trusted
     confirm: Callable[..., str] | None = None  # describes the action; the owner must say yes first
     confirm_always: bool = True  # False: ask only if outside text was read for this answer
+
+
+def read_news(feed: bytes, count: int) -> list[dict]:
+    """The newest matching headlines in Google News' feed."""
+    return [{"title": item.findtext("title", ""), "href": item.findtext("link", ""),
+             "body": "News from " + item.findtext("pubDate", "")}
+            for item in ElementTree.fromstring(feed).iter("item")][:count]
 
 
 class Toolbox:
@@ -231,21 +242,40 @@ class Toolbox:
 
         n = max(1, min(int(max_results or 5), 10))
 
-        def search() -> list[dict]:
-            # Free search scrapers fail now and then; try several, keep only full links.
-            for backend in SEARCH_BACKENDS:
-                try:
-                    found = DDGS().text(query, max_results=n + 3, backend=backend)
-                except Exception:
-                    continue
-                good = [r for r in found if str(r.get("href", "")).startswith(("http://", "https://"))]
-                if good:
-                    return good[:n]
-            return []
+        def search(backend: str) -> list[dict]:
+            found = DDGS(timeout=7).text(query, max_results=n + 3, backend=backend)
+            return [r for r in found if str(r.get("href", "")).startswith(("http://", "https://"))][:n]
 
-        results = await asyncio.to_thread(search)
+        async def headlines() -> list[dict]:
+            arabic = re.search("[\u0600-\u06ff]", query)
+            place = {"hl": "ar", "gl": "EG", "ceid": "EG:ar"} if arabic else {"hl": "en-US", "gl": "US", "ceid": "US:en"}
+            feed = await self.client.get("https://news.google.com/rss/search", params={"q": query, **place},
+                                         timeout=SEARCH_SECONDS, follow_redirects=True)
+            feed.raise_for_status()
+            return read_news(feed.content, n)
+
+        news = asyncio.create_task(headlines())
+        # Free search engines often block or hang, so the first one with an answer wins.
+        waiting = list(SEARCH_BACKENDS)
+        running: set[asyncio.Task] = set()
+        results: list[dict] = []
+        end = time.monotonic() + SEARCH_SECONDS
+        while (waiting or running) and not results and (left := end - time.monotonic()) > 0:
+            if waiting:
+                running.add(asyncio.create_task(asyncio.to_thread(search, waiting.pop(0))))
+            done, running = await asyncio.wait(running, timeout=min(left, SEARCH_HEDGE) if waiting else left,
+                                               return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if not task.exception() and task.result():
+                    results = results or task.result()
+        for task in running:
+            task.cancel()
+        await asyncio.wait([news], timeout=max(0.0, min(2.0, end - time.monotonic())))
+        if news.done() and not news.exception():
+            results = results + news.result()
+        news.cancel()
         if not results:
-            return "No results (all search engines failed). Try again or rephrase."
+            return "Searching isn't working right now. Don't search again: tell the owner."
         return "\n\n".join(
             f"[{i}] {r.get('title', '')}\n{r.get('href', '')}\n{r.get('body', '')}"
             for i, r in enumerate(results, 1))

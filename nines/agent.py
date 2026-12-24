@@ -32,7 +32,8 @@ CHECK_REMINDER = (
     "set_reminder, so nothing will happen. Call set_reminder now. If the time is missing, ask for it. If the "
     "reminder already existed, call list_reminders to be sure. Don't mention this check.)")
 SPOKEN = ("\n\n(This was spoken, and your answer will be read aloud: answer in one to three short sentences, "
-          "without lists, links or symbols, unless I ask for more.)")
+          "without lists, links or symbols, unless I ask for more. If it is about the last, latest or current "
+          "anything, or a result, price or the weather, call web_search first: what you remember is old.)")
 REINDEX_SECONDS = 600  # how often to look for new or changed documents
 
 
@@ -235,7 +236,10 @@ class Agent:
             self.memory.add_message(CONVERSATION, "user", text.strip(), channel)
             self.memory.add_message(CONVERSATION, "assistant", answer, channel)
             return Answer(answer, saved=True)
+        asked_smart = text.strip().lower().startswith("/smart")
         immediate, text, mode = self.handle_command(text)
+        if spoken and not asked_smart:
+            mode = "fast"  # someone is waiting in silence, and a second matters more than depth
         if immediate is not None:
             return Answer(immediate)
         if not text:

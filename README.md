@@ -228,7 +228,10 @@ To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name
 - Listening for the name happens on your computer. After that, or after the shortcut, what you say is sent to Google
   or Groq to become text, so don't say passwords. If the name wasn't really said, 9S ignores the text.
 - Risky actions still need your yes, and 9S never starts listening for that yes by itself.
-- It uses the Arabic and English voices that are installed in Windows.
+- It speaks with a man's voice from Windows. Windows has no male Egyptian voice, so Arabic uses the male Saudi one if
+  you add it (Settings > Time & language > Speech > Add voices > Arabic (Saudi Arabia)), and otherwise a lowered
+  woman's voice.
+- Spoken questions go to the quickest AI model. Start a typed message with `/smart` for a more careful answer.
 
 ## Roadmap
 

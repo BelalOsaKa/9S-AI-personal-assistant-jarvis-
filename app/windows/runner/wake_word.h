@@ -14,6 +14,7 @@ class WakeWord {
  public:
   struct Heard {
     float confidence;
+    bool sure;  // false if it only sounded similar: see CalledClearly
     DWORD start_tick;  // when the phrase began, as GetTickCount
     DWORD length_ms;
     double start_seconds;  // from the beginning of the sound, for tests
@@ -24,6 +25,10 @@ class WakeWord {
   bool Start(HWND window, UINT message, const wchar_t* wav = nullptr);
   void Stop();
   bool running() const { return grammar_ != nullptr; }
+
+  // Whether |phrase| stands out: said clearly after a pause, as people do when they call someone.
+  // |before| is the sound just before it. Words from a TV or a conversation rarely do.
+  static bool CalledClearly(const int16_t* before, size_t before_count, const int16_t* phrase, size_t count);
 
   // The next time "9S" was heard, if any.
   std::optional<Heard> Next();

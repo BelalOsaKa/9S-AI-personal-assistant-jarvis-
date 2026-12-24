@@ -77,6 +77,7 @@ class Voice {
 
   Microsoft::WRL::ComPtr<ISpVoice> voice_;
   Microsoft::WRL::ComPtr<ISpObjectToken> arabic_, english_;
+  bool lower_arabic_ = false;  // there is no male Arabic voice, so the female one is lowered
   std::deque<Part> to_say_;
   bool saying_own_name_ = false;  // then 9S must not wake itself
   ULONG saying_ = 0;  // number of the stream being spoken, 0 when silent

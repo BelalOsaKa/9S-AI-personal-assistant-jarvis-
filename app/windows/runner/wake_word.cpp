@@ -1,6 +1,10 @@
 #include "wake_word.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
+
+#include "endpointer.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -8,17 +12,20 @@ namespace {
 
 constexpr DWORD kWakeRule = 1;
 constexpr DWORD kOtherRule = 2;
+constexpr DWORD kSimilarRule = 3;
 // The similar phrases below catch nearly all mistakes, so this can be low enough for every accent.
 constexpr float kEnough = 0.65f;
+constexpr float kPerhaps = 0.35f;  // enough if it was called clearly
 
 constexpr const wchar_t* kWake[] = {L"nine S", L"hey nine S"};
-// Similar phrases compete with the wake phrase, so they aren't mistaken for it. Through a laptop
-// microphone a real "nine S" sometimes becomes "nines", "nine as" or "nice". Accepting those found
-// more calls, but also woke 9S three times in two minutes in a room with background sound.
+// A real "nine S" sometimes becomes one of these. Alone they also come from background sound, so
+// they only count when called clearly.
+constexpr const wchar_t* kSimilar[] = {L"nines", L"nine as", L"hey nines", L"hey nine as"};
+// These compete with the wake phrase, so they aren't mistaken for it.
 // Tried with windows/test/voice_test.cpp.
 constexpr const wchar_t* kOthers[] = {
-    L"nine",       L"ninety",       L"nine is",       L"nine as", L"nine essays", L"nine of",    L"nine six",
-    L"nine seven", L"nine yes",     L"nine ten",      L"nines",   L"fine yes",    L"mine yes",   L"nine dollars",
+    L"nine",       L"ninety",       L"nine is",       L"nine essays", L"nine of",    L"nine six",
+    L"nine seven", L"nine yes",     L"nine ten",      L"fine yes",    L"mine yes",   L"nine dollars",
     L"science is", L"nine students", L"sign in",      L"nice",    L"finest",      L"line says",  L"at nine yesterday",
     L"hey",        L"hey Nina",     L"hey nine is",   L"hey nice", L"hey guys"};
 
@@ -128,6 +135,7 @@ bool WakeWord::Start(HWND window, UINT message, const wchar_t* wav) {
       FAILED(context_->CreateGrammar(1, &grammar_)) ||
       FAILED(grammar_->ResetGrammar(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))) ||
       !AddRule(grammar_.Get(), kWakeRule, kWake) || !AddRule(grammar_.Get(), kOtherRule, kOthers) ||
+      !AddRule(grammar_.Get(), kSimilarRule, kSimilar) ||
       FAILED(grammar_->Commit(0)) || FAILED(grammar_->SetRuleState(nullptr, nullptr, SPRS_ACTIVE))) {
     Stop();
     return false;
@@ -144,6 +152,18 @@ void WakeWord::Stop() {
   recognizer_ = nullptr;
 }
 
+bool WakeWord::CalledClearly(const int16_t* before, size_t before_count, const int16_t* phrase, size_t count) {
+  constexpr size_t kPause = Endpointer::kRate / 2;
+  constexpr size_t kMargin = Endpointer::kRate / 10;  // the start of a phrase isn't exact
+  if (before_count < kPause + kMargin) return false;
+  double sum = 0;
+  for (const int16_t* s = before + before_count - kMargin - kPause; s < before + before_count - kMargin; ++s) {
+    sum += static_cast<double>(*s) * *s;
+  }
+  const double loudness = Endpointer::Loudest(phrase, count);
+  return loudness > 500 && loudness > 5 * std::sqrt(sum / kPause);
+}
+
 std::optional<WakeWord::Heard> WakeWord::Next() {
   if (!context_) return std::nullopt;
   SPEVENT event{};
@@ -157,8 +177,8 @@ std::optional<WakeWord::Heard> WakeWord::Next() {
     const float confidence = phrase->Rule.SREngineConfidence;
     ::CoTaskMemFree(phrase);
     SPRECORESULTTIMES times{};
-    if (rule != kWakeRule || confidence < kEnough || FAILED(result->GetResultTimes(&times))) continue;
-    return Heard{confidence, times.dwTickCount, static_cast<DWORD>(times.ullLength / 10000),
+    if (rule == kOtherRule || confidence < (rule == kSimilarRule ? kEnough : kPerhaps) || FAILED(result->GetResultTimes(&times))) continue;
+    return Heard{confidence, rule == kWakeRule && confidence >= kEnough, times.dwTickCount, static_cast<DWORD>(times.ullLength / 10000),
                  static_cast<double>(times.ullStart) / 1e7};
   }
   return std::nullopt;

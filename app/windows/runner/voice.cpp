@@ -86,7 +86,19 @@ UINT ChooseMicrophone() {
   return WAVE_MAPPER;
 }
 
-ComPtr<ISpObjectToken> FindVoice(const wchar_t* language) {
+// Makes a woman's voice sound closer to a man's.
+std::wstring Lower(const std::wstring& text) {
+  std::wstring out = L"<pitch absmiddle=\"-10\">";
+  for (const wchar_t c : text) {
+    if (c == L'&') out += L"&amp;";
+    else if (c == L'<') out += L"&lt;";
+    else if (c == L'>') out += L"&gt;";
+    else out += c;
+  }
+  return out + L"</pitch>";
+}
+
+ComPtr<ISpObjectToken> FindVoice(const wchar_t* wanted) {
   // The newer list has the Egyptian voice, the older one is always there.
   for (const wchar_t* list : {kNewVoices, SPCAT_VOICES}) {
     ComPtr<ISpObjectTokenCategory> category;
@@ -94,7 +106,7 @@ ComPtr<ISpObjectToken> FindVoice(const wchar_t* language) {
     ComPtr<ISpObjectToken> token;
     if (SUCCEEDED(::CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&category))) &&
         SUCCEEDED(category->SetId(list, FALSE)) &&
-        SUCCEEDED(category->EnumTokens(language, L"Gender=Female", &found)) &&
+        SUCCEEDED(category->EnumTokens(wanted, nullptr, &found)) &&
         found->Next(1, &token, nullptr) == S_OK) {
       return token;
     }
@@ -240,13 +252,18 @@ bool Voice::SetWakeWord(bool on) {
 }
 
 void Voice::OnWake(const WakeWord::Heard& heard) {
-  if (listening_ || (saying_ && saying_own_name_)) return;
-  StopSpeaking();
+  if (listening_ || (saying_ && (saying_own_name_ || !heard.sure))) return;
   // Start from the sound since the wake phrase: there may be a question in the same breath.
   const size_t since_start = static_cast<size_t>(::GetTickCount() - heard.start_tick) * (kRate / 1000);
   const size_t phrase = static_cast<size_t>(heard.length_ms) * (kRate / 1000);
   const size_t kept = std::min(since_start, recent_.size());
   const size_t after = since_start > phrase ? std::min(since_start - phrase, kept) : 0;
+  if (!heard.sure) {
+    const std::vector<int16_t> sound(recent_.begin(), recent_.end());
+    const size_t before = sound.size() - kept;
+    if (!WakeWord::CalledClearly(sound.data(), before, sound.data() + before, kept - after)) return;
+  }
+  StopSpeaking();
   recording_.assign(recent_.end() - kept, recent_.end());
   const double voice = Endpointer::Loudest(recording_.data(), kept - after);
   ears_ = Endpointer(0, voice);
@@ -308,9 +325,18 @@ void Voice::Speak(std::deque<Part> parts) {
     }
     voice_->SetInterest(SPFEI(SPEI_END_INPUT_STREAM), SPFEI(SPEI_END_INPUT_STREAM));
     voice_->SetNotifyWindowMessage(window_, kSpeechMessage, 0, 0);
-    arabic_ = FindVoice(L"Language=C01");  // Egypt
-    if (!arabic_) arabic_ = FindVoice(L"Language=401");
-    english_ = FindVoice(L"Language=409");
+    // 9S is male. Windows' only male Arabic voice is the Saudi one, which has to be added in Windows.
+    // Languages are compared as text, and Windows writes Egypt's as "0c01" but others without the zero.
+    for (const wchar_t* wanted : {L"Language=401;Gender=Male", L"Language=0401;Gender=Male"}) {
+      if (!arabic_) arabic_ = FindVoice(wanted);
+    }
+    lower_arabic_ = !arabic_;
+    for (const wchar_t* wanted : {L"Language=0c01", L"Language=c01", L"Language=C01", L"Language=401", L"Language=0401"}) {
+      if (!arabic_) arabic_ = FindVoice(wanted);
+    }
+    for (const wchar_t* wanted : {L"Language=409;Gender=Male", L"Language=409"}) {
+      if (!english_) english_ = FindVoice(wanted);
+    }
   }
   to_say_ = std::move(parts);
   SpeakNext();
@@ -324,7 +350,9 @@ void Voice::SpeakNext() {
     if (!token) continue;  // Windows has no voice for this language
     voice_->SetVoice(token);
     saying_own_name_ = part.text.find(L"9S") != std::wstring::npos;
-    if (SUCCEEDED(voice_->Speak(part.text.c_str(), SPF_ASYNC | SPF_IS_NOT_XML, &saying_))) return;
+    const bool lower = part.arabic && lower_arabic_;
+    const std::wstring text = lower ? Lower(part.text) : part.text;
+    if (SUCCEEDED(voice_->Speak(text.c_str(), SPF_ASYNC | (lower ? SPF_IS_XML : SPF_IS_NOT_XML), &saying_))) return;
   }
   saying_ = 0;
   Send("spoken");

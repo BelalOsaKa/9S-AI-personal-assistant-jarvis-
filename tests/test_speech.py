@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from test_core import completion, make_agent, provider, run
 
 from nines import speech
+from nines.llm import Reply
 from nines.speech import Speech, SpeechError, called_by_name, without_wake_phrase
 from nines.web import create_app
 
@@ -95,6 +97,21 @@ def test_speech_endpoint(tmp_path):
         assert client.post("/api/speech", content=WAV).status_code == 403
 
 
+@pytest.mark.parametrize("text, spoken, mode", [
+    ("hello", True, "fast"), ("hello", False, "smart"), ("/smart hello", True, "smart"), ("/fast hello", False, "fast")])
+def test_talking_uses_the_quick_models(tmp_path, text, spoken, mode):
+    agent = make_agent(tmp_path, None)
+    used = []
+
+    async def chat(messages, tools=None, mode="smart", spoken=False):
+        used.append(mode)
+        return Reply("hi", [], "test", "test")
+
+    agent.router.chat = chat
+    run(agent.reply(text, spoken=spoken))
+    assert used == [mode]
+
+
 def test_spoken_messages_get_short_answers_but_the_hint_is_not_saved(tmp_path):
     requests = []
 
@@ -107,3 +124,38 @@ def test_spoken_messages_get_short_answers_but_the_hint_is_not_saved(tmp_path):
     run(agent.reply("hello"))
     assert "read aloud" in requests[0][-1]["content"] and "read aloud" not in str(requests[1])
     assert agent.memory.recent("main")[0]["content"] == "hello"
+
+
+def test_news_feed_is_read():
+    from nines.tools import read_news
+    item = "<item><title>A</title><link>https://example.com</link><pubDate>Mon, 21 Dec 2026</pubDate></item>"
+    assert read_news(f"<rss><channel>{item * 3}</channel></rss>".encode(), 2) == [
+        {"title": "A", "href": "https://example.com", "body": "News from Mon, 21 Dec 2026"}] * 2
+
+
+def test_a_stuck_search_engine_does_not_hold_up_the_answer(tmp_path, monkeypatch):
+    class Engines:
+        def __init__(self, **kw):
+            pass
+
+        def text(self, query, max_results, backend):
+            if backend == "bing":
+                time.sleep(0.6)
+            if backend == "yahoo":
+                raise RuntimeError("blocked")
+            return [{"title": backend, "href": "https://example.com", "body": ""}]
+
+    monkeypatch.setattr("ddgs.DDGS", Engines)
+    monkeypatch.setattr("nines.tools.SEARCH_HEDGE", 0.05)
+    monkeypatch.setattr("nines.tools.SEARCH_BACKENDS", ("bing", "yahoo", "duckduckgo"))
+    agent = make_agent(tmp_path, None)
+    began = time.monotonic()
+    agent.tools.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    assert "duckduckgo" in run_quickly(agent.tools.web_search("x"))
+    assert time.monotonic() - began < 0.5
+
+
+def run_quickly(job):
+    """Like run, but doesn't wait for abandoned threads."""
+    loop = asyncio.new_event_loop()
+    return loop.run_until_complete(job)

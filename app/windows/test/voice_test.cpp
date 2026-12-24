@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <algorithm>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -22,15 +23,26 @@ int wmain(int argc, wchar_t** argv) {
       std::wprintf(L" could not start\n");
       continue;
     }
+    std::ifstream file(argv[i], std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
+    const auto* data = reinterpret_cast<const int16_t*>(bytes.data() + 44);
+    const size_t total = (bytes.size() - 44) / 2;
+
     bool heard = false;
     const ULONGLONG end = ::GetTickCount64() + 4000;
     while (!heard && ::GetTickCount64() < end) {
       MSG message;
       while (::PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) ::DispatchMessageW(&message);
       while (const auto found = wake.Next()) {
+        const size_t from = std::min(total, static_cast<size_t>(found->start_seconds * 16000));
+        const size_t length = std::min(total - from, static_cast<size_t>(found->length_ms) * 16);
+        if (!found->sure && !WakeWord::CalledClearly(data, from, data + from, length)) {
+          std::wprintf(L" unclear %.2f", found->confidence);
+          continue;
+        }
         heard = true;
-        std::wprintf(L" WAKE %.2f at %.2fs for %.2fs", found->confidence, found->start_seconds,
-                     found->length_ms / 1000.0);
+        std::wprintf(L" WAKE%ls %.2f at %.2fs for %.2fs", found->sure ? L"" : L" (similar)", found->confidence,
+                     found->start_seconds, found->length_ms / 1000.0);
       }
       ::Sleep(10);
     }
@@ -38,11 +50,8 @@ int wmain(int argc, wchar_t** argv) {
 
     // The same sound through the part that notices when someone stops talking: first half a
     // second of noise, then the file, then eight seconds of noise, in rooms from quiet to loud.
-    std::ifstream file(argv[i], std::ios::binary);
-    std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
     std::vector<int16_t> sound(8000);
-    const auto* data = reinterpret_cast<const int16_t*>(bytes.data() + 44);
-    sound.insert(sound.end(), data, data + (bytes.size() - 44) / 2);
+    sound.insert(sound.end(), data, data + total);
     const size_t speech_end = sound.size();
     sound.resize(sound.size() + 8 * 16000);
     for (const double room : {35.0, 400.0, 900.0}) {
