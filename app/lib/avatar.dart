@@ -35,6 +35,8 @@ class AvatarPort {
   Future<void> play(String mood) => _call('play', mood);
   /// Shows a notification in a cloud above it. False if it isn't on the screen.
   Future<bool> think(String text) async => await _call<bool>('think', text) ?? false;
+  /// What it does in another window, in the cloud until ''.
+  Future<void> step(String text) => _call('step', text);
   Future<void> level(double level) => _call('level', level);
 }
 
@@ -76,6 +78,8 @@ const _moodOfTool = {
   'take_screenshot': 'camera',
   'look_at_screen': 'looking',
   'computer_power': 'power',
+  'read_screen': 'looking',
+  'use_window': 'opening',
 };
 
 /// Tools that change something, so there is something to be proud of.
@@ -169,6 +173,7 @@ class Avatar {
   bool visible = false;
   bool _called = false; // shown because it seems to be called
   String _mood = '';
+  String _step = '';
   Timer? _timer;
 
   /// Where the pictures are, or null if this computer has none.
@@ -243,6 +248,12 @@ class Avatar {
       if (talk.misheard) unawaited(hide(true)); // nobody called it
     }
     if (!visible) return;
+    final step = !store.driving ? '' : store.step.isEmpty ? '…' : store.step;
+    if (step != _step) {
+      _step = step;
+      final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(step);
+      unawaited(port.step(step.isEmpty ? '' : '$step\n${arabic ? '(دوس هنا أو Esc للإيقاف)' : '(click here or Esc to stop)'}'));
+    }
     if (talk.state == TalkState.listening) unawaited(port.level(talk.level));
     final mood = moodOf(store, talk, DateTime.now());
     if (mood == _mood) return;
@@ -254,9 +265,11 @@ class Avatar {
     switch (event) {
       case 'tap':
         // It asks something that needs a yes or no: show the question instead of listening.
-        unawaited(_mood == 'asking' ? store.shell.showWindow() : talk.press());
+        unawaited(_mood == 'asking' && !store.driving ? store.shell.showWindow() : talk.press());
       case 'look':
         unawaited(talk.ask("What's on my screen?"));
+      case 'stop':
+        unawaited(store.stopWork());
       case 'open':
         unawaited(store.shell.showWindow());
       case 'hide':

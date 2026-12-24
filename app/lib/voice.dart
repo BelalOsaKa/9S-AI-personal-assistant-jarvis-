@@ -37,7 +37,11 @@ class VoicePort {
     }
   }
 
-  Future<bool> listen() async => await _call<bool>('listen') ?? false;
+  /// [greet]: say "Yes, sir" first. It only beeps otherwise.
+  Future<bool> listen({bool greet = false}) async => await _call<bool>('listen', greet) ?? false;
+
+  /// Whether it may say "Yes, sir", also when called by its name.
+  Future<void> setGreeting(bool on) => _call('setGreeting', on);
   Future<void> finish() => _call('finish');
   Future<void> cancel() => _call('cancel');
   Future<bool> setWakeWord(bool on) async => await _call<bool>('setWakeWord', on) ?? false;
@@ -73,8 +77,12 @@ class Talk extends ChangeNotifier {
 
   /// Turn "9S" on again after a restart.
   Future<void> start() async {
+    await updateGreeting();
     if (available && store.settings.wakeWord) await setWakeWord(true, save: false);
   }
+
+  /// Someone who turned its voice off doesn't want "Yes, sir" either.
+  Future<void> updateGreeting() => port.setGreeting(store.settings.speakAnswers);
 
   Future<void> setWakeWord(bool on, {bool save = true}) async {
     wakeWordOn = await port.setWakeWord(on);
@@ -94,11 +102,12 @@ class Talk extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> listen() async {
+  /// [called]: the user called it, so it answers "Yes, sir". Not when it goes on with a conversation.
+  Future<void> listen({bool called = false}) async {
     final turn = ++_turn;
     _woken = misheard = false;
     if (store.link != Link.online) return _set(TalkState.quiet, "9S isn't connected yet.");
-    final ok = await port.listen();
+    final ok = await port.listen(greet: called);
     if (turn != _turn) return;
     _set(ok ? TalkState.listening : TalkState.quiet,
         ok ? '' : "I can't use the microphone. Check Windows Settings → Privacy & security → Microphone.");
@@ -106,9 +115,10 @@ class Talk extends ChangeNotifier {
 
   /// The microphone button.
   Future<void> press() async {
+    if (store.driving) return store.stopWork(); // it says that it stopped
     switch (state) {
       case TalkState.quiet:
-        await listen();
+        await listen(called: true);
       case TalkState.listening:
         await port.finish();
       case TalkState.understanding || TalkState.answering || TalkState.speaking:
@@ -126,8 +136,13 @@ class Talk extends ChangeNotifier {
   void _onEvent(String event, Object? value) {
     switch (event) {
       case 'shortcut':
-        unawaited(state == TalkState.listening ? port.finish() : listen());
+        if (store.driving) {
+          unawaited(store.stopWork());
+        } else {
+          unawaited(state == TalkState.listening ? port.finish() : listen(called: true));
+        }
       case 'wake':
+        if (store.driving) unawaited(store.stopWork()); // "9S, stop!"
         _turn++;
         _woken = true;
         misheard = false;

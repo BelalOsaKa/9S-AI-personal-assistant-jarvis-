@@ -49,7 +49,9 @@ class Voice {
   bool SetWakeWord(bool on);
   void OnWake(const WakeWord::Heard& heard);
 
-  bool Listen();
+  bool Listen(bool greet);
+  void Greet(double voice);
+  void FindVoices();
   void CheckEnd();
   void Finish();
   void Cancel();
@@ -75,8 +77,16 @@ class Voice {
   Endpointer ears_;
   int buffers_ = 0;
 
+  bool greets_ = true;             // says "Yes, sir" when called, otherwise it beeps
+  std::vector<int16_t> greeting_;  // "Yes, sir"
+  std::vector<uint8_t> greeting_wav_;
+  ULONGLONG deaf_until_ = 0;  // the time until which sound is ignored, while it says that
+  size_t greet_in_ = 0;   // samples until it answers to its name, if no question follows
+  double caller_ = 0;     // how loud the name was
+
   Microsoft::WRL::ComPtr<ISpVoice> voice_;
   Microsoft::WRL::ComPtr<ISpObjectToken> arabic_, english_;
+  bool found_voices_ = false;
   bool lower_arabic_ = false;  // there is no male Arabic voice, so the female one is lowered
   std::deque<Part> to_say_;
   bool saying_own_name_ = false;  // then 9S must not wake itself

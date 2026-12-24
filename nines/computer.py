@@ -98,6 +98,7 @@ class Computer:
                 self.folders.setdefault(extra.name, extra.resolve())
         self.project = project.resolve()
         self._apps: list[App] = []
+        self.seen_box = (0, 0, 1920, 1080)  # the part of the desktop in the last picture
 
     # ---------- apps and websites ----------
 
@@ -216,7 +217,7 @@ class Computer:
             info = (wintypes.DWORD * 10)(40)  # size, the screen's edges, the work area, flags
             if not user32.GetMonitorInfoW(user32.MonitorFromWindow(user32.GetForegroundWindow(), 1), info):
                 return everything
-            left, top, right, bottom = (ctypes.c_long(v).value for v in info[1:5])
+            left, top, right, bottom = self.seen_box = tuple(ctypes.c_long(v).value for v in info[1:5])
             x, y = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
             return everything.crop((left - x, top - y, right - x, bottom - y))
         finally:

@@ -127,6 +127,10 @@ class Turn:
     picture: str = ""           # the screen, as a data link for the AI; never saved
     seen: str = ""              # links may only come from here: the owner's messages and tool results
     read_outside: bool = False  # a web page or file was read, which may contain tricks
+    read_screen: bool = False   # the same for text in another program's window
+    driving: bool = False       # working in the owner's windows, because they said so
+    screen_ok: bool = False     # the owner said yes to that after outside text was read
+    steps: list[str] = field(default_factory=list)  # what was done there
     receipts: list[str] = field(default_factory=list)  # shown to the owner, written by code
     pending: list[Pending] = field(default_factory=list)
 

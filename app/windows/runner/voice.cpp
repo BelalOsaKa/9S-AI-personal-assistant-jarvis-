@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "greeting.h"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -19,6 +21,8 @@ constexpr size_t kBufferSamples = kRate / 20;  // 50 ms
 constexpr int kBuffers = 20;
 constexpr size_t kRecentSamples = 12 * kRate;
 constexpr int kBeepMs = 400;  // the beep and its echo
+constexpr int kEchoMs = 200;  // after "Yes, sir"
+constexpr size_t kPause = kRate * 2 / 5;  // after "9S", when no question follows in the same breath
 
 constexpr wchar_t kNewVoices[] = L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices";
 
@@ -122,10 +126,18 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
   channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     const std::string& name = call.method_name();
     const auto* args = call.arguments();
-    if (name == "listen") {
-      result->Success(flutter::EncodableValue(Listen()));
+    if (name == "listen" && args && std::holds_alternative<bool>(*args)) {
+      result->Success(flutter::EncodableValue(Listen(std::get<bool>(*args))));
+    } else if (name == "setGreeting" && args && std::holds_alternative<bool>(*args)) {
+      greets_ = std::get<bool>(*args);
+      result->Success();
     } else if (name == "finish") {
-      if (listening_) Finish();
+      if (listening_ && (greet_in_ || ::GetTickCount64() < deaf_until_)) {  // nothing was said yet
+        Cancel();
+        Send("nothing");
+      } else if (listening_) {
+        Finish();
+      }
       result->Success();
     } else if (name == "cancel") {
       Cancel();
@@ -157,6 +169,10 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
   });
   // Ctrl+Alt+9, from any program.
   shortcut_ = ::RegisterHotKey(window_, kShortcutId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '9') != FALSE;
+  // Ready before it is needed, so the answer comes at once.
+  FindVoices();
+  greeting_ = SayToMemory(L"Yes sir.", english_.Get());
+  if (!greeting_.empty()) greeting_wav_ = Wav(greeting_);
 }
 
 Voice::~Voice() {
@@ -164,6 +180,7 @@ Voice::~Voice() {
   wake_word_.Stop();
   CloseMicrophone();
   StopSpeaking();
+  Cancel();  // the sound of the greeting must not outlive it
   if (voice_) voice_->SetNotifySink(nullptr);
 }
 
@@ -229,10 +246,21 @@ void Voice::OnSound(WAVEHDR* buffer) {
       recent_.erase(recent_.begin(), recent_.begin() + (recent_.size() - kRecentSamples));
     }
   }
-  if (listening_) {
+  if (listening_ && ::GetTickCount64() < deaf_until_) {
+    // it hears itself
+  } else if (listening_) {
     recording_.insert(recording_.end(), samples, samples + count);
     ears_.Feed(samples, count);
     if (++buffers_ % 2 == 0) Send("level", flutter::EncodableValue(ears_.level()));
+    if (greet_in_) {
+      if (ears_.state() != Endpointer::State::kWaiting) {
+        greet_in_ = 0;  // the question came already
+      } else if (greet_in_ <= count) {
+        Greet(caller_);
+      } else {
+        greet_in_ -= count;
+      }
+    }
   }
   ::waveInAddBuffer(microphone_, buffer, sizeof(WAVEHDR));
   if (listening_) CheckEnd();  // may close the microphone, so it comes last
@@ -269,8 +297,8 @@ void Voice::OnWake(const WakeWord::Heard& heard) {
   ears_ = Endpointer(0, voice);
   ears_.Feed(recording_.data() + (kept - after), after);
   if (ears_.state() == Endpointer::State::kWaiting) {
-    Beep();
-    ears_ = Endpointer(kBeepMs, voice);
+    caller_ = voice;
+    greet_in_ = after < kPause ? kPause - after : 1;
   }
   listening_ = true;
   buffers_ = 0;
@@ -280,13 +308,30 @@ void Voice::OnWake(const WakeWord::Heard& heard) {
 
 // ---- listening ----
 
-bool Voice::Listen() {
+// "Yes, sir", or a beep. What the microphone hears of it is left out of the recording.
+void Voice::Greet(double voice) {
+  greet_in_ = 0;
+  if (greets_ && !greeting_wav_.empty() &&
+      ::PlaySoundW(reinterpret_cast<LPCWSTR>(greeting_wav_.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT)) {
+    deaf_until_ = ::GetTickCount64() + greeting_.size() * 1000 / kRate + kEchoMs;
+    ears_ = Endpointer(0, voice);
+  } else {
+    Beep();
+    ears_ = Endpointer(kBeepMs, voice);
+  }
+}
+
+bool Voice::Listen(bool greet) {
   if (listening_) return true;
   StopSpeaking();
   if (!OpenMicrophone()) return false;
-  Beep();
   recording_.clear();
-  ears_ = Endpointer(kBeepMs);
+  if (greet) {
+    Greet(0);
+  } else {
+    Beep();
+    ears_ = Endpointer(kBeepMs);
+  }
   buffers_ = 0;
   listening_ = true;
   return true;
@@ -302,6 +347,7 @@ void Voice::CheckEnd() {
 }
 
 void Voice::Finish() {
+  greet_in_ = 0;
   listening_ = false;
   Send("heard", flutter::EncodableValue(Wav(recording_)));
   recording_ = {};
@@ -309,12 +355,32 @@ void Voice::Finish() {
 }
 
 void Voice::Cancel() {
+  if (::GetTickCount64() < deaf_until_) ::PlaySoundW(nullptr, nullptr, 0);
+  deaf_until_ = 0;
+  greet_in_ = 0;
   listening_ = false;
   recording_ = {};
   CloseMicrophoneIfUnused();
 }
 
 // ---- speaking ----
+
+void Voice::FindVoices() {
+  if (found_voices_) return;
+  found_voices_ = true;
+  // 9S is male. Windows' only male Arabic voice is the Saudi one, which has to be added in Windows.
+  // Languages are compared as text, and Windows writes Egypt's as "0c01" but others without the zero.
+  for (const wchar_t* wanted : {L"Language=401;Gender=Male", L"Language=0401;Gender=Male"}) {
+    if (!arabic_) arabic_ = FindVoice(wanted);
+  }
+  lower_arabic_ = !arabic_;
+  for (const wchar_t* wanted : {L"Language=0c01", L"Language=c01", L"Language=C01", L"Language=401", L"Language=0401"}) {
+    if (!arabic_) arabic_ = FindVoice(wanted);
+  }
+  for (const wchar_t* wanted : {L"Language=409;Gender=Male", L"Language=409"}) {
+    if (!english_) english_ = FindVoice(wanted);
+  }
+}
 
 void Voice::Speak(std::deque<Part> parts) {
   StopSpeaking();
@@ -325,18 +391,7 @@ void Voice::Speak(std::deque<Part> parts) {
     }
     voice_->SetInterest(SPFEI(SPEI_END_INPUT_STREAM), SPFEI(SPEI_END_INPUT_STREAM));
     voice_->SetNotifyWindowMessage(window_, kSpeechMessage, 0, 0);
-    // 9S is male. Windows' only male Arabic voice is the Saudi one, which has to be added in Windows.
-    // Languages are compared as text, and Windows writes Egypt's as "0c01" but others without the zero.
-    for (const wchar_t* wanted : {L"Language=401;Gender=Male", L"Language=0401;Gender=Male"}) {
-      if (!arabic_) arabic_ = FindVoice(wanted);
-    }
-    lower_arabic_ = !arabic_;
-    for (const wchar_t* wanted : {L"Language=0c01", L"Language=c01", L"Language=C01", L"Language=401", L"Language=0401"}) {
-      if (!arabic_) arabic_ = FindVoice(wanted);
-    }
-    for (const wchar_t* wanted : {L"Language=409;Gender=Male", L"Language=409"}) {
-      if (!english_) english_ = FindVoice(wanted);
-    }
+    FindVoices();
   }
   to_say_ = std::move(parts);
   SpeakNext();

@@ -7,6 +7,7 @@ such an order counts; everything else goes to the AI.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from .computer import Computer, _words
 from .memory import normalize
@@ -38,20 +39,37 @@ _ORDERS: list[tuple[str, str, dict]] = [
      "computer_power", {"action": "shutdown"}),
     (rf"(?:restart|reboot){_PC}|(?:اعد|اعمل) (?:تشغيل|ريستارت) (?:ل)?{_PC_AR}|رستر {_PC_AR}",
      "computer_power", {"action": "restart"}),
+    (r"scroll(?: down)?|(?:انزل|نزل|سكرول)(?: (?:ل)?تحت)?", "scroll", {"direction": "down"}),
+    (r"scroll up|(?:اطلع|طلع)(?: (?:ل)?فوق)|سكرول (?:ل)?فوق", "scroll", {"direction": "up"}),
+    (r"close (?:(?:this|the|that) )?(?:window|app|program)|(?:اقفل|سكر) (?:الشباك|النافذه|البرنامج)(?: ده| دي)?",
+     "close_window", {}),
     (rf"put{_PC} to sleep|نيم {_PC_AR}", "computer_power", {"action": "sleep"}),
 ]
 _POLITE = (r"^(?:(?:9 ?s|nine s|hey|ok|okay|please|can you|could you|يا|لو سمحت|من فضلك|ممكن) )+"
            r"|(?: (?:please|now|a bit|a little|for me|لو سمحت|من فضلك|دلوقتي|شويه|خالص))+$")
 _OPEN = re.compile(r"(?:open|launch|start|افتح|افتحلي|شغل|شغلي) (?:(?:app|برنامج|تطبيق) )?(.+)")
 
+_CLICK = re.compile(r"(?:click|press|tap)(?: on)?(?: the)? (.+?)(?: (?:button|link|tab))?"
+                    r"|(?:دوس|اضغط|انقر|كليك)(?: علي)?(?: (?:زر|زرار))? (.+)")
+
+# The owner's own words that let 9S work in their windows. Text on a page can never start that.
+_MAY_DRIVE = re.compile(
+    r"\b(?:click|double click|press|tap|type|write|fill|scroll|close|select|choose|pick|check|uncheck|tick|switch|turn (?:on|off)"
+    r"|enable|disable|change|set|go (?:to|back)|paste|copy|play|search|find|draw|save|sort|zoom|use|using|open|put|add|remove|delete|start|stop|(?:on|control) (?:my|the|this) "
+    r"(?:screen|computer|laptop|app|window)"
+    r"|دوس|اضغط|انقر|كليك|اكتب|اكتبلي|املا|انزل|نزل|اطلع|سكرول|اقفل|سكر|اختار|اختر|حدد|فعل|عطل|شغل|شغلي|غير|خلي|روح|ارجع|الصق|انسخ"
+    r"|لون|ارسم|احفظ|كبر|صغر|استخدم|بال?برنامج|افتح|افتحلي|حط|ضيف|شيل|احسب|دور|ابحث|اعمل)\b")
+_NEEDS_SCREEN = re.compile(r"(?:click|double click|press|tap|scroll|دوس|اضغط|انقر|كليك|سكرول)\b")
+
 # Orders for the AI: if one of these starts a message and no tool was used, nothing happened.
 _WANTS_ACTION = re.compile(
     r"(?:open|launch|start|close|play|pause|mute|unmute|lock|restart|reboot|shut ?down|turn (?:off|on|up|down)|delete|remove"
-    r"|move|rename|take a screen ?shot|create a folder|make a folder"
+    r"|click|double click|press|tap|type|scroll|move|rename|take a screen ?shot|create a folder|make a folder"
     r"|افتح(?:لي)?|شغل(?:ي|لي)?|اقفل|وقف|وطي|علي الصوت|ارفع|اكتم|امسح|احذف|انقل|سمي|غير اسم|خد سكرين|صور الشاشه"
-    r"|اعمل(?:ي|لي)? فولدر|اطفي|دور علي)(?: |$)")
+    r"|دوس|اضغط|انقر|كليك|سكرول|اعمل(?:ي|لي)? فولدر|اطفي|دور علي)(?: |$)")
 ACTIONS = {"open_app", "open_website", "set_volume", "control_media", "take_screenshot", "computer_power", "open_file",
-           "create_folder", "move_file", "delete_file"}
+           "create_folder", "move_file", "delete_file", "click", "type_text", "press_key", "scroll", "close_window",
+           "use_window"}
 
 
 def _plain(text: str) -> str:
@@ -60,20 +78,35 @@ def _plain(text: str) -> str:
     return re.sub(_POLITE, "", text)
 
 
-def simple_order(text: str, computer: Computer) -> tuple[str, dict] | None:
-    """The tool and arguments, if the whole message is one simple order."""
+def simple_order(text: str, computer: Computer, on_screen: Callable[[str], bool] | None = None) -> tuple[str, dict] | None:
+    """The tool and arguments, if the whole message is one simple order. |on_screen| tells if there is exactly
+    one thing with that name to click on."""
     said = _plain(text)
     for pattern, tool, args in _ORDERS:
         if m := re.fullmatch(pattern, said):
             level = next((v for k, v in m.groupdict().items() if v), None)
             if level is not None:
                 return (tool, {"level": int(level)}) if int(level) <= 100 else None
-            return tool, dict(args)
+            return None if tool in ("scroll", "close_window") and not on_screen else (tool, dict(args))
     if m := _OPEN.fullmatch(said):
         for app in computer.apps:  # only the exact name; the AI handles the rest
             if _words(app.name) == _words(m[1]):
                 return "open_app", {"name": app.name}
+    if on_screen and (m := _CLICK.fullmatch(said)):
+        name = m[1] or m[2]
+        if on_screen(name):
+            return "click", {"name": name}
     return None
+
+
+def may_drive(text: str) -> bool:
+    """The owner's message may be an order to work in their windows, so the AI is allowed to."""
+    return _MAY_DRIVE.search(_plain(text)) is not None
+
+
+def needs_screen(text: str) -> bool:
+    """It surely is, so the AI gets to see the window at once."""
+    return _NEEDS_SCREEN.match(_plain(text)) is not None
 
 
 def wants_action(text: str) -> bool:

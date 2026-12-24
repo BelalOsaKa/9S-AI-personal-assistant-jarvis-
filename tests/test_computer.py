@@ -247,7 +247,9 @@ def test_the_avatar_can_see_what_9s_is_doing(tmp_path):
     with TestClient(app, client=("127.0.0.1", 5000)) as client:
         client.post("/api/chat", json={"message": "what time is it"}, headers=local)
         assert seen == ["", "get_datetime"]
-        assert client.get("/api/activity", headers=local).json() == {"tool": ""}
+        assert client.get("/api/activity", headers=local).json() == {"tool": "", "driving": False, "step": ""}
+        assert client.post("/api/stop", headers=local).json() == {"stopped": False}
+        assert client.post("/api/stop", headers={"host": "evil.example"}).status_code == 403
         assert client.get("/api/activity", headers={"host": "evil.example"}).status_code == 403
 
 

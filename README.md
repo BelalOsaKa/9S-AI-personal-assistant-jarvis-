@@ -221,10 +221,12 @@ The app's tests: `cd app`, then `flutter test`.
 ## Talking to 9S
 
 In the Windows app, press **Ctrl+Alt+9** anywhere, or the microphone in the chat, and talk in Arabic or English.
+It says "Yes, sir" when you call it or click it, and then listens (only a beep if **Read answers aloud** is off).
 9S notices when you stop, answers out loud, and listens again if it asked you something. Press the shortcut
 again to interrupt it. With music or people talking nearby it can't tell when you stop, so press the shortcut then too.
 
 To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name the English way, "nine ess".
+Then wait for "Yes, sir", or say your question right after the name and it skips that.
 
 - The shortcut is the reliable way. The name is sometimes missed, mostly from far away or with background sound.
 - Listening for the name happens on your computer. After that, or after the shortcut, what you say is sent to Google
@@ -245,6 +247,7 @@ Say or type it, in Arabic or English:
 | Sound and media | "وطي الصوت", "volume 40", "pause the music", "next song" |
 | Screen and power | "take a screenshot", "اقفل الشاشة", "shut down the laptop" |
 | What you see | "what's on my screen?", "what does this error mean?", "اشرحلي اللي على الشاشة" |
+| Work in a window | "click Save", "scroll down", "close this window", "open Settings and turn on dark mode", "اكتب في الوورد: ...", "دوس على حفظ" |
 | Files | "find my physics report and open it", "what is my last download?", "move it to the desktop" |
 
 - **It asks first** before it moves, renames or deletes anything, and before sleep, restart or shutdown. Deleted files go
@@ -257,7 +260,15 @@ Say or type it, in Arabic or English:
   OpenRouter), and 9S doesn't keep it. Close anything private first: secrets in a picture can't be hidden the way they
   are in text. Web pages and emails can't make it look.
 - Simple orders work without the AI, so they are instant. For the rest, 9S tells you if nothing was really done.
-- It can't close apps, click or type yet (phase 8). To turn all of this off, set `COMPUTER_CONTROL=0` in `.env`.
+- **It works in your windows only when your own message asks for it.** Text on a page or in an email can't start it. The
+  cloud above the character shows each step. **To stop it:** press Esc, click the mouse, click the character, press
+  Ctrl+Alt+9 or say "9S".
+- **In a window it asks first** before anything that sounds like sending, buying, deleting or agreeing, before it presses
+  Enter in a chat or types words into a web page that aren't yours. After your yes it goes on with the job. It never fills
+  in passwords, codes or cards, and stays out of terminals, Task Manager, Windows security and password managers.
+- While it works in a window, the text of that window goes to the AI, or a picture of the screen if the program tells
+  little about itself. Titles of your other windows don't.
+- To turn all of this off, set `COMPUTER_CONTROL=0` in `.env`.
 - These orders also work from Telegram, for you only.
 
 ## The character on the desktop
@@ -302,7 +313,7 @@ Without pictures in `data/avatar`, 9S works the same, only without the character
   Risky actions wait for your yes
 - [x] **Phase 7: living avatar.** 9S as an animated pixel character that is always on the screen, with an animation for
   each thing it does. Ask it about what is on your screen
-- [ ] **Phase 8: uses the screen for you.** When you tell it to, 9S reads the screen and works in it: it clicks, types,
+- [x] **Phase 8: uses the screen for you.** When you tell it to, 9S reads the screen and works in it: it clicks, types,
   scrolls and closes apps, step by step. Only on your order, you see every step and can stop it at once, it asks before
   it sends, buys or deletes anything, and it never types passwords
 - [ ] **Phase 9: better voices.** Natural male voices, above all Egyptian Arabic, that stay free

@@ -33,6 +33,8 @@ class NinesStore extends ChangeNotifier {
 
   /// The tool 9S is using for the answer it is working on.
   String activity = '';
+  bool driving = false; // 9S is using the mouse and keyboard
+  String step = ''; // what it does there, in words
 
   /// For the character on the desktop.
   /// Shows a notification; false if it can't now, and then Windows shows it.
@@ -182,15 +184,28 @@ class NinesStore extends ChangeNotifier {
     if (await onNotification?.call(text) != true) await shell.notify('9S', text);
   }
 
+  /// The owner clicked or called 9S while it works in a window.
+  Future<void> stopWork() async {
+    try {
+      await api.stopWork();
+    } on Exception {
+      // Esc and the mouse stop it too.
+    }
+  }
+
   Future<void> _watchActivity() async {
     if (_watching) return;
     _watching = true;
     try {
       final now = await api.activity();
-      if (thinking && now != activity) {
-        activity = now;
-        notifyListeners();
-      }
+      if (!thinking) return;
+      if (now.driving && !driving) unawaited(shell.leaveOutOfPictures(true));
+      final words = now.step.isEmpty && now.driving ? step : now.step; // between two steps, the last one stays
+      if ((now.tool, now.driving, words) == (activity, driving, step)) return;
+      activity = now.tool;
+      driving = now.driving;
+      step = words;
+      notifyListeners();
     } on Exception {
       // Only the character needs it.
     } finally {
@@ -243,7 +258,9 @@ class NinesStore extends ChangeNotifier {
       return null;
     } finally {
       watch.cancel();
-      if (aboutScreen) unawaited(shell.leaveOutOfPictures(false));
+      if (aboutScreen || driving) unawaited(shell.leaveOutOfPictures(false));
+      driving = false;
+      step = '';
       thinking = false;
       activity = '';
       notifyListeners();

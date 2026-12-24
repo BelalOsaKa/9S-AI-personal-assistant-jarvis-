@@ -31,7 +31,8 @@ bool RightToLeft(const std::wstring& text) {
 
 }  // namespace
 
-Thought::Thought(std::function<void()> on_open) : on_open_(std::move(on_open)) {
+Thought::Thought(std::function<void()> on_open, std::function<void()> on_stop)
+    : on_open_(std::move(on_open)), on_stop_(std::move(on_stop)) {
   WNDCLASSW type{};
   type.lpfnWndProc = Procedure;
   type.hInstance = ::GetModuleHandle(nullptr);
@@ -55,8 +56,16 @@ void Thought::Add(const std::wstring& text) {
   drawn_ = false;
 }
 
+void Thought::SetStep(const std::wstring& step) {
+  if (step == step_) return;
+  if (step.empty() || step_.empty()) Close();  // a cloud with a step is a window of its own kind
+  step_ = step;
+  drawn_ = false;
+}
+
 void Thought::Clear() {
   texts_.clear();
+  step_.clear();
   Close();
 }
 
@@ -76,12 +85,14 @@ void Thought::Close() {
 }
 
 void Thought::Follow(int x, int y, double scale) {
-  if (texts_.empty()) return;
+  if (texts_.empty() && step_.empty()) return;
   const ULONGLONG now = ::GetTickCount64();
   if (!window_) {
     window_ = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClass, L"9S thought",
                                 WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, ::GetModuleHandle(nullptr), this);
     if (!window_) return;
+    // 9S must not see its own cloud on the window it works in.
+    if (!step_.empty()) ::SetWindowDisplayAffinity(window_, WDA_EXCLUDEFROMCAPTURE);
     last_ = now;
     drawn_ = false;
   }
@@ -95,7 +106,7 @@ void Thought::Follow(int x, int y, double scale) {
   LASTINPUTINFO input{sizeof(input)};
   ::GetLastInputInfo(&input);
   const bool someone = ::GetTickCount() - input.dwTime < 10000;
-  if (someone && !::PtInRect(&area, mouse)) seen_ += passed;
+  if (someone && step_.empty() && !::PtInRect(&area, mouse)) seen_ += passed;
   if (seen_ > kSeconds) {
     Next();
     if (!window_) return;
@@ -118,7 +129,7 @@ void Thought::Draw(int head_x, int head_y, double scale, const RECT& screen) {
   using Gdiplus::REAL;
   // Text must stay readable next to a small character.
   const REAL s = static_cast<REAL>(std::max(scale, ::GetDpiForWindow(window_) / 96.0));
-  const std::wstring& text = texts_.front();
+  const std::wstring& text = step_.empty() ? texts_.front() : step_;
   const Gdiplus::FontFamily family(L"Segoe UI");
   const Gdiplus::Font font(&family, 14 * s, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
   Gdiplus::StringFormat format(Gdiplus::StringFormatFlagsLineLimit |  // no half lines
@@ -228,7 +239,9 @@ LRESULT CALLBACK Thought::Procedure(HWND window, UINT message, WPARAM wparam, LP
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_CLOSE) return 0;
     if (message == WM_LBUTTONUP) {
-      if (::PtInRect(&self->cross_, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)})) {
+      if (!self->step_.empty()) {
+        self->on_stop_();
+      } else if (::PtInRect(&self->cross_, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)})) {
         self->Next();
       } else {
         const auto open = self->on_open_;

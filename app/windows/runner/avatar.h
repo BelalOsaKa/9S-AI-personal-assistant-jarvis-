@@ -23,7 +23,7 @@ class Avatar {
     bool known = false;
     double size = 1.0;
   };
-  // "tap", "open", "hide" or "place" (moved or resized).
+  // "tap", "open", "stop", "hide" or "place" (moved or resized).
   using Event = std::function<void(const std::string& name, const Place& place)>;
 
   explicit Avatar(Event on_event);
@@ -40,6 +40,7 @@ class Avatar {
   void Play(const std::string& mood);
   // A notification, in a cloud above its head. False while it isn't on the screen.
   bool Think(const std::wstring& text);
+  void SetStep(const std::wstring& step) { thought_->SetStep(step); }
   // Loudness of the microphone, 0 to 1.
   void SetLevel(double level) { level_ = level; }
 

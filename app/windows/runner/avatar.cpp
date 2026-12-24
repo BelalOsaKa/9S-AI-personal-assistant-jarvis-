@@ -92,7 +92,8 @@ Avatar::Avatar(Event on_event) : on_event_(std::move(on_event)) {
   type.hCursor = ::LoadCursor(nullptr, IDC_HAND);
   type.lpszClassName = kClass;
   ::RegisterClassW(&type);  // fails harmlessly if it is there already
-  thought_ = std::make_unique<Thought>([this] { on_event_("open", place_); });
+  thought_ = std::make_unique<Thought>([this] { on_event_("open", place_); },
+                                       [this] { on_event_("stop", place_); });
 }
 
 Avatar::~Avatar() {

@@ -188,6 +188,22 @@ int wmain(int count, wchar_t** args) {
   }
   Wait(200);
   const bool gone = Own(L"NinesThought") == nullptr;
+  const int before = moves;
+  avatar.Think(L"This waits until the work is done");
+  avatar.SetStep(L"Click \u201CSave\u201D\n(click here or Esc to stop)");
+  Wait(700);
+  DWORD hidden = 0;
+  ::GetWindowDisplayAffinity(Own(L"NinesThought"), &hidden);
+  ::SetWindowDisplayAffinity(Own(L"NinesThought"), WDA_NONE);  // only for this picture
+  Wait(100);
+  Save(wide, std::string(out) + "\\z_step.bmp");
+  ::SendMessageW(Own(L"NinesThought"), WM_LBUTTONUP, 0, 0);
+  const bool stops = moves == before + 1;
+  avatar.SetStep(L"");
+  Wait(500);
+  Save(wide, std::string(out) + "\\z_waited.bmp");
+  ::printf("a step: left out of pictures %s, a click stops %s\n", hidden == WDA_EXCLUDEFROMCAPTURE ? "yes" : "no", stops ? "yes" : "no");
+  moves = before;
   ::printf("clouds closed one by one: %s\n", gone && closed == 3 ? "yes" : "no");
   avatar.Hide();
   measure("(hidden)");

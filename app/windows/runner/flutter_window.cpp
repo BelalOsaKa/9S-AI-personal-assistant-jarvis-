@@ -100,6 +100,9 @@ void FlutterWindow::ConnectAvatar() {
       result->Success();
     } else if (name == "think" && text) {
       result->Success(EncodableValue(avatar_->Think(Wide(*text))));
+    } else if (name == "step" && text) {
+      avatar_->SetStep(Wide(*text));
+      result->Success();
     } else if (name == "level" && number) {
       avatar_->SetLevel(*number);
       result->Success();

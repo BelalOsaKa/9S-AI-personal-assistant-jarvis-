@@ -106,6 +106,9 @@ String? addressProblem(String text) {
 }
 
 /// Talks to the 9S server.
+/// What 9S is doing now. [driving]: it clicks and types in other windows, and [step] says what.
+typedef Activity = ({String tool, bool driving, String step});
+
 class NinesApi {
   NinesApi(String address, this.password) : base = Uri.parse(address.trim());
 
@@ -164,8 +167,13 @@ class NinesApi {
 
   /// Can take minutes when the free AI models are busy.
   /// The tool 9S is using at this moment, or nothing.
-  Future<String> activity() async =>
-      (await _send('GET', '/api/activity', timeout: const Duration(seconds: 3)) as Map)['tool'] as String? ?? '';
+  Future<Activity> activity() async {
+    final data = await _send('GET', '/api/activity', timeout: const Duration(seconds: 3)) as Map;
+    return (tool: data['tool'] as String? ?? '', driving: data['driving'] as bool? ?? false, step: data['step'] as String? ?? '');
+  }
+
+  /// Stops what 9S does in other windows.
+  Future<void> stopWork() => _send('POST', '/api/stop', body: const {}, timeout: const Duration(seconds: 3));
 
   Future<ChatReply> chat(String text, {bool spoken = false}) async {
     final data = await _send('POST', '/api/chat', body: {'message': text, 'spoken': spoken}, timeout: const Duration(minutes: 6));

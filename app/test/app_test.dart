@@ -39,8 +39,15 @@ class FakeApi extends NinesApi {
   String doing = '';
   Duration thinks = Duration.zero;
 
+  bool drives = false;
+  String step = '';
+  int stops = 0;
+
   @override
-  Future<String> activity() async => doing;
+  Future<Activity> activity() async => (tool: doing, driving: drives, step: step);
+
+  @override
+  Future<void> stopWork() async => stops++;
 
   @override
   Future<ChatReply> chat(String text, {bool spoken = false}) async {
@@ -96,8 +103,10 @@ class FakePort extends VoicePort {
   @override
   bool get available => true;
   @override
-  Future<bool> listen() async {
-    calls.add('listen');
+  Future<void> setGreeting(bool on) async => calls.add('greeting $on');
+  @override
+  Future<bool> listen({bool greet = false}) async {
+    calls.add(greet ? 'yes sir' : 'listen');
     return works;
   }
 
@@ -136,6 +145,8 @@ class FakeAvatarPort extends AvatarPort {
   Future<void> mood(String mood) async => calls.add(mood);
   @override
   Future<void> play(String mood) async => calls.add('play $mood');
+  @override
+  Future<void> step(String text) async => calls.add('step $text');
   bool thinks = true;
 
   @override
@@ -343,7 +354,9 @@ void main() {
     tearDown(() => store.dispose());
 
     test('ask, answer aloud, and listen again after a question', () async {
+      await talk.start();
       await talk.press();
+      expect(port.calls, ['greeting true', 'yes sir']);
       expect(talk.state, TalkState.listening);
       port.event('level', 0.5);
       expect(talk.level, 0.5);
@@ -355,6 +368,7 @@ void main() {
       port.event('spoken');
       await settle();
       expect(talk.state, TalkState.listening);
+      expect(port.calls.last, 'listen'); // it goes on, without "Yes, sir"
       await say('خلاص شكرا');
       await say('خلاص');
       expect(talk.state, TalkState.quiet);
@@ -368,7 +382,7 @@ void main() {
       port.event('spoken');
       await settle();
       expect(talk.state, TalkState.quiet);
-      expect(port.calls, isNot(contains('listen')));
+      expect(port.calls, isNot(anyOf(contains('listen'), contains('yes sir'))));
     });
 
     test('interrupting, silence and late answers', () async {
@@ -451,6 +465,30 @@ void main() {
     tearDown(() {
       avatar.dispose();
       store.dispose();
+    });
+
+    test('shows its steps in a window, and a click stops it', () async {
+      api
+        ..thinks = const Duration(milliseconds: 1400)
+        ..doing = 'click'
+        ..drives = true
+        ..step = 'Click “Save”';
+      final job = store.send('click save');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(body.calls, contains('step Click “Save”\n(click here or Esc to stop)'));
+      api.step = ''; // the AI thinks about the next one
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(store.step, 'Click “Save”');
+      body.onEvent!('tap', {});
+      body.onEvent!('stop', {});
+      port.event('shortcut');
+      port.event('wake');
+      await settle();
+      expect(api.stops, 4);
+      expect(port.calls, isNot(contains('yes sir')));
+      await job;
+      expect(store.driving, isFalse);
+      expect(body.calls.last == 'step ' || body.calls.contains('step '), isTrue);
     });
 
     test('follows a conversation', () async {

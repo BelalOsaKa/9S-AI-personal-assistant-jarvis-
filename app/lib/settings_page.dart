@@ -67,6 +67,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _switch('Read answers aloud', 'Only when you asked by voice.', widget.store.settings.speakAnswers, (on) async {
             setState(() => widget.store.settings.speakAnswers = on);
             widget.store.settings.save();
+            await widget.talk.updateGreeting();
           }),
         ]),
       );

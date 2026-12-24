@@ -80,8 +80,14 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
 
     @app.get("/api/activity", dependencies=[Depends(check_auth)])
     async def activity(request: Request):
-        """What 9S is doing at this moment, for the avatar. Only the tool's name."""
-        return {"tool": request.app.state.agent.tools.doing}
+        """What 9S is doing at this moment, for the avatar. In a window also in words, so the owner can follow it."""
+        tools = request.app.state.agent.tools
+        return {"tool": tools.doing, "driving": tools.turn.driving and bool(tools.doing), "step": tools.step}
+
+    @app.post("/api/stop", dependencies=[Depends(check_auth)])
+    async def stop(request: Request):
+        """Stop working in the owner's windows."""
+        return {"stopped": request.app.state.agent.stop()}
 
     @app.get("/api/history", dependencies=[Depends(check_auth)])
     async def history(request: Request):

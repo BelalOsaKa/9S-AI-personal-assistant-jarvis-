@@ -10,14 +10,16 @@
 // The thought cloud above the character, with a notification in it. GDI+ must be started.
 class Thought {
  public:
-  // |on_open| is called for a click on the cloud, but not on its cross.
-  explicit Thought(std::function<void()> on_open);
+  // |on_open| is called for a click on the cloud, but not on its cross. |on_stop|: any click on a step.
+  Thought(std::function<void()> on_open, std::function<void()> on_stop);
   ~Thought();
   Thought(const Thought&) = delete;
   Thought& operator=(const Thought&) = delete;
 
   // Shown after the ones that are still waiting.
   void Add(const std::wstring& text);
+  // What 9S is doing in another window, before everything else. Empty when it is done.
+  void SetStep(const std::wstring& step);
   void Clear();
   // Call often: keeps the cloud above the head, which is at |x|, |y| on the screen.
   void Follow(int x, int y, double scale);
@@ -28,7 +30,8 @@ class Thought {
   void Close();
   void Draw(int head_x, int head_y, double scale, const RECT& screen);
 
-  std::function<void()> on_open_;
+  std::function<void()> on_open_, on_stop_;
+  std::wstring step_;
   HWND window_ = nullptr;
   std::deque<std::wstring> texts_;
   int x_ = 0, y_ = 0;  // where the head was for the last picture
