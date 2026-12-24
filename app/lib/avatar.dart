@@ -74,6 +74,7 @@ const _moodOfTool = {
   'list_reminders': 'reminder',
   'cancel_reminder': 'reminder',
   'remember': 'memory',
+  'update_fact': 'memory',
   'search_memory': 'memory',
   'set_volume': 'volume',
   'control_media': 'music',
@@ -87,7 +88,7 @@ const _moodOfTool = {
 /// Tools that change something, so there is something to be proud of.
 const _changes = {
   'open_app', 'open_website', 'open_file', 'set_volume', 'control_media', 'take_screenshot', 'create_folder', //
-  'move_file', 'delete_file', 'set_reminder', 'cancel_reminder', 'add_calendar_event', 'send_email', 'remember', 'forget',
+  'move_file', 'delete_file', 'set_reminder', 'cancel_reminder', 'add_calendar_event', 'send_email', 'remember', 'update_fact', 'forget',
 };
 
 /// Things said to 9S that it reacts to with more than words. Short messages only, so that

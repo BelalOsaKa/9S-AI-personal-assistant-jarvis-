@@ -32,6 +32,10 @@ class ChatIn(BaseModel):
     spoken: bool = False
 
 
+class FactIn(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+
+
 class VoiceIn(BaseModel):
     text: str = Field(min_length=1, max_length=1500)
     voice: str = Field(default="", max_length=30)
@@ -157,6 +161,18 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
     @app.get("/api/facts", dependencies=[Depends(check_auth)])
     async def facts(request: Request):
         return request.app.state.agent.memory.facts(500)
+
+    @app.put("/api/facts/{fact_id}", dependencies=[Depends(check_auth)])
+    async def change_fact(fact_id: int, body: FactIn, request: Request):
+        agent = request.app.state.agent
+        if not agent.memory.update_fact(fact_id, agent.redactor.clean(body.text), "told"):
+            raise HTTPException(404, "That fact is gone.")
+        agent.tools.log.add("app", "update_fact", {"fact_id": fact_id}, "done by owner")
+        return {"ok": True}
+
+    @app.get("/api/training", dependencies=[Depends(check_auth)])
+    async def training(request: Request):
+        return request.app.state.agent.trainer.progress()
 
     @app.delete("/api/facts/{fact_id}", dependencies=[Depends(check_auth)])
     async def delete_fact(fact_id: int, request: Request):

@@ -204,6 +204,8 @@ attention. Set the time with `BRIEFING_TIME=08:00` in `.env` (empty = off), or t
 | `/log` | What 9S did recently |
 | `/docs` | Which documents 9S can search, and any it couldn't read |
 | `/index` | Check your folders for new documents now |
+| `/interview` | 9S asks you a few questions to know you better |
+| `/quiz` | 9S tests how well it knows you |
 | `/reset` | Fresh conversation (facts are kept) |
 | `/help` | Help |
 
@@ -217,6 +219,18 @@ Ask it to forget a wrong fact and it deletes it after you confirm.
 ```
 
 The app's tests: `cd app`, then `flutter test`.
+
+## Helping 9S know you
+
+- **Interview:** say "interview me" or "اعمل معايا انترفيو", or press the button on the **Memory** page. It asks five questions
+  at a time. Say "skip" or "عدي" to pass, "stop" or "كفاية" to end. The next interview goes on where the last one stopped.
+- **Test:** say "test yourself" or "اختبر نفسك". 9S says things about you, some of them real guesses, and you say right or
+  wrong. What you call wrong is deleted. The Memory page shows the scores.
+- **From your chats:** ten minutes after a chat, or one minute after you corrected it, 9S notes what is lasting in your own
+  words, at most six times a day. It tells you with your next message. To turn this off: `LEARN_FROM_CHATS=0` in `.env`.
+- **Habits:** when it has opened an app or website for you at the same time of day on four different days, it notes that.
+- **It is all on the Memory page,** where you can correct or delete it. It is saved on your computer, and the part that fits
+  your message goes to the AI with it. 9S isn't meant to note health, religion, politics or passwords from your chats.
 
 ## Talking to 9S
 
@@ -325,8 +339,8 @@ Without pictures in `data/avatar`, 9S works the same, only without the character
   scrolls and closes apps, step by step. Only on your order, you see every step and can stop it at once, it asks before
   it sends, buys or deletes anything, and it never types passwords
 - [x] **Phase 9: better voices.** Natural male voices, above all Egyptian Arabic, that stay free
-- [ ] **Phase 10: knows you.** A training phase: 9S interviews you, learns from your corrections and habits, and is
-  tested on how well it knows you. You can see and delete everything it learned
+- [x] **Phase 10: knows you.** 9S interviews you, learns from your corrections and habits, and tests how well it
+  knows you. You can see, correct and delete everything it learned
 - [ ] **Phase 11: learns from the internet.** Give it a topic, and it reads good sources, keeps what it learned with
   links, and keeps it up to date
 - [ ] **Phase 12: acts by itself.** Tasks with several steps, routines, and useful warnings before you ask

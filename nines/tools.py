@@ -27,6 +27,7 @@ from .orders import may_drive, may_look
 from .reminders import Reminders
 from .safety import ActionLog, Pending, Redactor, Turn, link_was_seen
 from .screen import Screen
+from .training import TOPICS
 
 ToolFn = Callable[..., Awaitable[str]]
 
@@ -188,8 +189,13 @@ class Toolbox:
         self.register(_schema(
             "remember", "Save a lasting fact about the user (preferences, people, schedule, "
             "goals, habits). Write it as one short sentence.",
-            {"fact": {"type": "string"}}, ["fact"]), self.remember,
+            {"fact": {"type": "string"}, "topic": {"type": "string", "enum": list(TOPICS), "description":
+             "rule = how they want you to behave"}}, ["fact"]), self.remember,
             confirm=self._confirm_remember, confirm_always=False)
+        self.register(_schema(
+            "update_fact", "Correct a saved fact when the user says it is wrong or has changed.",
+            {"fact_id": {"type": "integer"}, "fact": {"type": "string", "description": "The whole new fact"}},
+            ["fact_id", "fact"]), self.update_fact, confirm=self._confirm_update, confirm_always=False)
         self.register(_schema(
             "forget", "Delete a saved fact by its id when the user says it is wrong or outdated.",
             {"fact_id": {"type": "integer"}}, ["fact_id"]), self.forget, confirm=self._confirm_forget)
@@ -588,9 +594,18 @@ class Toolbox:
                              f"Move the folder “{name}” and everything in it ({count} files) to the Recycle Bin")
         return self._say(f"نقل «{name}» لسلة المهملات", f"Move “{name}” to the Recycle Bin")
 
-    async def remember(self, fact: str) -> str:
-        fact_id = self.memory.add_fact(fact)
+    async def remember(self, fact: str, topic: str = "") -> str:
+        fact_id = self.memory.add_fact(fact, topic if topic in TOPICS else "", "told")
         return f"Saved as fact #{fact_id}."
+
+    async def update_fact(self, fact_id: int, fact: str) -> str:
+        return "Saved." if self.memory.update_fact(int(fact_id), str(fact), "correction") else "Error: no fact with that id."
+
+    def _confirm_update(self, fact_id: int, fact: str) -> str:
+        old = self.memory.fact(int(fact_id))
+        if not old:
+            return ""
+        return f"تغيير المعلومة «{old}» إلى «{fact}»" if self.turn.arabic else f"Change the fact “{old}” to “{fact}”"
 
     async def forget(self, fact_id: int) -> str:
         return "Deleted." if self.memory.delete_fact(int(fact_id)) else "Error: no fact with that id."
@@ -601,7 +616,7 @@ class Toolbox:
             return ""
         return f"مسح المعلومة: «{text}»" if self.turn.arabic else f"Delete the saved fact “{text}”"
 
-    def _confirm_remember(self, fact: str) -> str:
+    def _confirm_remember(self, fact: str, topic: str = "") -> str:
         return f"حفظ المعلومة: «{fact}»" if self.turn.arabic else f"Save the fact “{fact}”"
 
     async def set_reminder(self, text: str, when: str = "", in_minutes: float | None = None,

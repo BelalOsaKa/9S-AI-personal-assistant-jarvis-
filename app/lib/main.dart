@@ -64,10 +64,12 @@ class _HomeState extends State<Home> {
     (Icons.tune_rounded, 'Settings'),
   ];
 
-  void _newChat() {
+  void _say(String text) {
     setState(() => _page = 0);
-    unawaited(widget.store.send('/reset'));
+    unawaited(widget.store.send(text));
   }
+
+  void _newChat() => _say('/reset');
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +78,7 @@ class _HomeState extends State<Home> {
     final body = Stack(children: [
       Offstage(offstage: _page != 0, child: TickerMode(enabled: _page == 0, child: ChatPage(widget.store, widget.talk))),
       if (_page == 1) RemindersPage(widget.store),
-      if (_page == 2) MemoryPage(widget.store),
+      if (_page == 2) MemoryPage(widget.store, say: _say),
       if (_page == 3) SettingsPage(widget.store, widget.talk, widget.avatar),
     ]);
     return Scaffold(

@@ -42,10 +42,20 @@ class Reminder {
 }
 
 class Fact {
-  const Fact(this.id, this.text);
+  const Fact(this.id, this.text, {this.topic = '', this.source = ''});
 
   final int id;
   final String text;
+  final String topic; // about, studies, ... or '' for older ones
+  final String source; // told, interview, correction, test, chat or habit
+}
+
+/// How far 9S is with getting to know its owner.
+class Training {
+  const Training(this.scores, this.questionsLeft);
+
+  final List<({DateTime when, int right, int of})> scores;
+  final int questionsLeft;
 }
 
 class SyncResult {
@@ -213,7 +223,25 @@ class NinesApi {
   Future<void> cancelReminder(int id) => _send('DELETE', '/api/reminders/$id');
 
   Future<List<Fact>> facts() async =>
-      [for (final f in await _send('GET', '/api/facts') as List) Fact(f['id'] as int, f['text'] as String)];
+      [
+        for (final f in await _send('GET', '/api/facts') as List)
+          Fact(f['id'] as int, f['text'] as String,
+              topic: f['topic'] as String? ?? '', source: f['source'] as String? ?? '')
+      ];
+
+  Future<void> changeFact(int id, String text) => _send('PUT', '/api/facts/$id', body: {'text': text});
+
+  Future<Training> training() async {
+    final data = await _send('GET', '/api/training') as Map;
+    return Training([
+      for (final s in data['scores'] as List)
+        (
+          when: DateTime.fromMillisecondsSinceEpoch(((s['when'] as num) * 1000).round()),
+          right: s['right'] as int,
+          of: s['of'] as int,
+        )
+    ], data['questions_left'] as int);
+  }
 
   Future<void> deleteFact(int id) => _send('DELETE', '/api/facts/$id');
 

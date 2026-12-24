@@ -24,6 +24,7 @@ from .safety import APPROVAL_SECONDS, Pending, Redactor, Turn, promises_reminder
 from .speech import Speech
 from .voice import Voice
 from .tools import SCREEN_ACTIONS, Toolbox, time_zone
+from .training import Trainer
 
 log = logging.getLogger("nines.agent")
 
@@ -73,6 +74,7 @@ class Agent:
         router.redactor = tools.log.redactor = self.redactor
         self.speech = Speech(settings.providers, router.client)
         self.voice = Voice(settings.providers, router.client)
+        self.trainer = Trainer(memory, router, tools)
         self.on_reminder: Callable[[str], None] | None = None  # the terminal prints them
         self._pending: list[Pending] = []
         self._pending_until = 0.0
@@ -83,6 +85,7 @@ class Agent:
         self._index_task: asyncio.Task | None = None
         self._reminder_task: asyncio.Task | None = None
         self._briefing_task: asyncio.Task | None = None
+        self._learning_task: asyncio.Task | None = None
 
     @classmethod
     def create(cls, settings: Settings | None = None) -> "Agent":
@@ -107,6 +110,8 @@ class Agent:
             self._apps_task = asyncio.create_task(asyncio.to_thread(self.tools.computer.load_apps))
         self._reminder_task = asyncio.create_task(self._watch_reminders())
         self._briefing_task = asyncio.create_task(self._watch_briefing())
+        if self.settings.learn_from_chats:
+            self._learning_task = asyncio.create_task(self._keep_learning())
         self.start_indexing()
 
     @property
@@ -127,11 +132,29 @@ class Agent:
                 log.exception("the morning briefing failed")
             await asyncio.sleep(30)
 
+    async def _keep_learning(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                if not self._lock.locked():
+                    new = await self.trainer.learn() + self.trainer.find_habits()
+                    if new:
+                        log.info("learned %d things about the owner", len(new))
+            except LLMError as exc:
+                log.warning("learning has to wait: %s", type(exc).__name__)
+                await asyncio.sleep(1800)
+            except Exception:
+                log.exception("learning failed")
+                await asyncio.sleep(1800)
+
+    def _speaks_arabic(self) -> bool:
+        """The language of the owner's last real message."""
+        last = next((m["content"] for m in reversed(self.memory.history(CONVERSATION, 40)) if m["role"] == "user"
+                     and not m["content"].startswith("/") and detect_language(m["content"]) in ("Arabic", "English")), "")
+        return detect_language(last) == "Arabic"
+
     async def brief(self) -> str:
-        last = next((m["content"] for m in reversed(self.memory.history(CONVERSATION, 40))
-                     if m["role"] == "user" and detect_language(m["content"]) in ("Arabic", "English")), "")
-        return await briefing.write(self.router, self.tools, datetime.now(self.tools.tz),
-                                    detect_language(last) == "Arabic")
+        return await briefing.write(self.router, self.tools, datetime.now(self.tools.tz), self._speaks_arabic())
 
     async def _watch_reminders(self) -> None:
         telegram = self._telegram
@@ -170,7 +193,7 @@ class Agent:
             self.memory.reset(CONVERSATION)
             return "Fresh start. I still remember the facts you told me.", "", mode
         if lower in ("/facts", "/memory"):
-            facts = self.memory.facts()
+            facts = self.memory.facts(500)
             listing = "\n".join(f"#{f['id']}: {f['text']}" for f in facts)
             return listing or "I haven't saved any facts yet.", "", mode
         if lower == "/reminders":
@@ -327,8 +350,19 @@ class Agent:
             turn.steps.clear()  # the answer says it
             return self._keep(text, order_answer(*order, result, turn.arabic), turn, channel, hid_secret, "", [order[0]])
 
+        if not resumed:
+            arabic = self._speaks_arabic() if text.startswith("/") else turn.arabic
+            said = await self.trainer.reply(text, channel, arabic, spoken)
+            if said:
+                turn.receipts += said.notes
+                turn.arabic = arabic
+                return self._keep(text, said.text, turn, channel, hid_secret, said.provider, ["remember"] if said.notes else [])
+            turn.receipts += self.trainer.news(turn.arabic)
+            if waiting := self.trainer.waiting(channel):
+                turn.receipts.append(("🎤 سؤالي لسه مستنيك: " if turn.arabic else "🎤 My question is still open: ") + waiting)
+
         now = await self.tools.get_datetime()
-        system = build_system_prompt(now, self.memory.facts(), self.settings.owner_name, text,
+        system = build_system_prompt(now, self.memory.facts_for(text), self.settings.owner_name, text,
                                      bool(self.tools.calendar), bool(self.tools.gmail), bool(self.tools.computer), bool(self.tools.screen)) + note
         # After a switch between Arabic and English, small models keep using the old language
         # unless told right next to the message.
@@ -478,7 +512,7 @@ class Agent:
         return Answer(answer, provider, used, saved=True)
 
     async def aclose(self) -> None:
-        for task in (self._index_task, self._reminder_task, self._briefing_task):
+        for task in (self._index_task, self._reminder_task, self._briefing_task, self._learning_task):
             if task:
                 task.cancel()
         if self.documents:
@@ -495,6 +529,8 @@ Commands:
 /smart <message> — careful answer from the smartest model
 /facts — what I remember about you
 /briefing — your day: events, reminders, new emails
+/interview — I ask you a few questions to know you better
+/quiz — I test how well I know you
 /reminders — what I'll remind you about
 /log — what I did recently
 /docs — which of your documents I can search

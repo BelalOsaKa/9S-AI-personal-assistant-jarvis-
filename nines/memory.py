@@ -72,6 +72,11 @@ class Memory:
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(_SCHEMA)
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(facts)")}
+            for name in ("topic", "source"):  # databases from before 9S's training
+                if name not in columns:
+                    self._db.execute(f"ALTER TABLE facts ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+            self._db.commit()
 
     @contextmanager
     def transaction(self):
@@ -103,6 +108,25 @@ class Memory:
                 "SELECT id, role, content, channel, created FROM messages WHERE conversation=? "
                 "ORDER BY id DESC LIMIT ?", (conversation, limit)).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def messages_after(self, message_id: int, limit: int = 60) -> list[dict]:
+        """What was said since, in all channels, without reminders."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, role, content, created FROM messages WHERE id>? AND channel!='reminder' "
+                "ORDER BY id DESC LIMIT ?", (message_id, limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def last_message(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+
+    def opened_since(self, since: float) -> list[dict]:
+        """Apps and websites that were opened, from the action log."""
+        with self._lock:
+            rows = self._db.execute("SELECT created, tool, args FROM actions WHERE created>? AND "
+                                    "tool IN ('open_app', 'open_website') AND status IN ('done', 'approved')", (since,)).fetchall()
+        return [dict(r) for r in rows]
 
     def reminders_after(self, conversation: str, message_id: int) -> list[dict]:
         """Reminders that went off since this message, for the web app."""
@@ -138,14 +162,43 @@ class Memory:
         return [dict(r) for r in rows]
 
     # ---- facts ----
-    def add_fact(self, text: str) -> int:
+    def add_fact(self, text: str, topic: str = "", source: str = "") -> int:
         text = text.strip()
         with self._lock, self._db:
             existing = self._db.execute("SELECT id FROM facts WHERE text=?", (text,)).fetchone()
             if existing:
                 return existing["id"]
-            cur = self._db.execute("INSERT INTO facts(text, created) VALUES (?,?)", (text, time.time()))
+            cur = self._db.execute("INSERT INTO facts(text, created, topic, source) VALUES (?,?,?,?)",
+                                   (text, time.time(), topic, source))
             return cur.lastrowid
+
+    def update_fact(self, fact_id: int, text: str, source: str = "") -> bool:
+        """New words for a fact, with the same number. The search index only follows inserts and deletes."""
+        text = text.strip()
+        with self._lock, self._db:
+            row = self._db.execute("SELECT * FROM facts WHERE id=?", (fact_id,)).fetchone()
+            if not row or not text:
+                return False
+            self._db.execute("DELETE FROM facts WHERE id=?", (fact_id,))
+            self._db.execute("INSERT INTO facts(id, text, created, topic, source) VALUES (?,?,?,?,?)",
+                             (fact_id, text, time.time(), row["topic"], source or row["source"]))
+            return True
+
+    def knows(self, text: str) -> bool:
+        """This fact, apart from capitals, dots and Arabic marks, is already there."""
+        def simple(s: str) -> str:
+            return " ".join(_WORD.findall(normalize(s).lower()))
+        return any(simple(f["text"]) == simple(text) for f in self.facts(5000))
+
+    def facts_for(self, message: str, newest: int = 40) -> list[dict]:
+        """The facts worth sending with this message: the rules, the newest, and what the message is about."""
+        everything = self.facts(5000)
+        if len(everything) <= newest + 20:
+            return everything
+        about = {f["id"] for f in self.search_facts(message, 20)}
+        rules = [f["id"] for f in everything if f["topic"] == "rule"][-20:]
+        keep = about | set(rules) | {f["id"] for f in everything[-newest:]}
+        return [f for f in everything if f["id"] in keep]
 
     def delete_fact(self, fact_id: int) -> bool:
         with self._lock, self._db:
@@ -159,7 +212,7 @@ class Memory:
     def facts(self, limit: int = 60) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT id, text FROM facts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+                "SELECT id, text, topic, source FROM facts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in reversed(rows)]
 
     def search_facts(self, query: str, limit: int = 10) -> list[dict]:

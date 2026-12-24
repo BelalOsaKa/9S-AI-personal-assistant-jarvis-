@@ -79,7 +79,16 @@ class FakeApi extends NinesApi {
   Future<List<Reminder>> reminders() async => [Reminder(id: 1, text: 'أذاكر فيزيا', due: DateTime(2030, 1, 1, 20))];
 
   @override
-  Future<List<Fact>> facts() async => [const Fact(1, 'Likes tea')];
+  Future<List<Fact>> facts() async => [
+        const Fact(1, 'Likes tea', topic: 'likes', source: 'interview'),
+        const Fact(2, 'Keep answers short', topic: 'rule'),
+        const Fact(3, 'An old one'),
+      ];
+  final Map<int, String> changed = {};
+  @override
+  Future<void> changeFact(int id, String text) async => changed[id] = text;
+  @override
+  Future<Training> training() async => Training([(when: DateTime(2026), right: 3, of: 5)], 9);
 }
 
 class FakeShell extends Shell {
@@ -716,6 +725,24 @@ void main() {
     await tester.tap(find.text('نعم، نفّذ'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.received, ['نعم']);
+
+    await tester.tap(find.text('Memory').first);
+    await tester.pumpAndSettle();
+    expect(find.text('How 9S should behave'), findsOneWidget); // the topics, rules first
+    expect(find.textContaining('3 of 5'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Correct').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Correct').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Be brief');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.changed, {2: 'Be brief'});
+    await tester.ensureVisible(find.text('Interview me'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Interview me'));
+    await tester.pumpAndSettle();
+    expect(api.received.last, '/interview');
     tester.view.reset();
     store.dispose();
   });

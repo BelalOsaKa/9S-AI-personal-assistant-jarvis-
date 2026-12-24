@@ -31,13 +31,22 @@ class PageFrame extends StatelessWidget {
 /// A list from the server with a delete button, loaded when the page opens and kept fresh.
 class _ServerList<T> extends StatefulWidget {
   const _ServerList(
-      {super.key, required this.store, required this.load, required this.empty, required this.row, required this.remove});
+      {super.key,
+      required this.store,
+      required this.load,
+      required this.empty,
+      required this.row,
+      required this.remove,
+      this.group,
+      this.change});
 
   final NinesStore store;
   final Future<List<T>> Function(NinesApi) load;
   final String empty;
   final (String title, String? detail) Function(T) row;
   final Future<void> Function(NinesApi, T) remove;
+  final String Function(T)? group; // a heading; the list has to be sorted by it
+  final Future<void> Function(NinesApi, T, String)? change;
 
   @override
   State<_ServerList<T>> createState() => _ServerListState<T>();
@@ -96,13 +105,48 @@ class _ServerListState<T> extends State<_ServerList<T>> {
     await _load();
   }
 
+  Future<void> _change(T item) async {
+    final (title, _) = widget.row(item);
+    final words = TextEditingController(text: title);
+    final text = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Correct this'),
+        content: SizedBox(
+            width: 440,
+            child: TextField(
+                controller: words, autofocus: true, maxLength: 400, maxLines: null, textDirection: directionOf(title))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, words.text.trim()), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (text == null || text.isEmpty || text == title) return;
+    try {
+      await widget.change!(widget.store.api, item, text);
+    } on Exception catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = _items;
     if (_problem.isNotEmpty) return Text(_problem, style: const TextStyle(color: Nine.danger));
     if (items == null) return const LinearProgressIndicator(minHeight: 2);
     if (items.isEmpty) return Text(widget.empty, style: const TextStyle(color: Nine.muted, height: 1.6));
-    return Column(children: [for (final item in items) _tile(item)]);
+    final group = widget.group;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final (i, item) in items.indexed) ...[
+        if (group != null && (i == 0 || group(items[i - 1]) != group(item)))
+          Padding(
+              padding: const EdgeInsets.fromLTRB(2, 14, 0, 10),
+              child: Text(group(item), style: const TextStyle(color: Nine.muted, fontWeight: FontWeight.w600))),
+        _tile(item),
+      ]
+    ]);
   }
 
   Widget _tile(T item) {
@@ -120,6 +164,11 @@ class _ServerListState<T> extends State<_ServerList<T>> {
           ]),
         ),
         const SizedBox(width: 8),
+        if (widget.change != null)
+          IconButton(
+              tooltip: 'Correct',
+              onPressed: () => _change(item),
+              icon: const Icon(Icons.edit_outlined, size: 17, color: Nine.muted)),
         IconButton(
             tooltip: 'Delete',
             onPressed: () => _remove(item),
@@ -165,23 +214,112 @@ class RemindersPage extends StatelessWidget {
       );
 }
 
+const _topics = {
+  'rule': 'How 9S should behave',
+  'about': 'About you',
+  'studies': 'Studies',
+  'work': 'Work and projects',
+  'routine': 'Days and habits',
+  'goals': 'Goals',
+  'people': 'People',
+  'likes': 'What you like',
+  'other': 'Other',
+};
+
+const _sources = {
+  'told': 'You told 9S',
+  'interview': 'From an interview',
+  'correction': 'You corrected this',
+  'test': 'Guessed, and you said it is right',
+  'chat': 'Learned from a chat',
+  'habit': 'Noticed by itself',
+};
+
+String _topicOf(Fact f) => _topics.containsKey(f.topic) ? f.topic : 'other';
+
 class MemoryPage extends StatelessWidget {
-  const MemoryPage(this.store, {super.key});
+  const MemoryPage(this.store, {super.key, required this.say});
 
   final NinesStore store;
+  final void Function(String) say; // in the chat
 
   @override
   Widget build(BuildContext context) => PageFrame(
         title: 'Memory',
-        about: 'What 9S remembers about you. Delete anything that is wrong or private.',
+        about: 'What 9S knows about you. Correct or delete anything that is wrong or private.',
         children: [
+          _TrainingCard(store, say),
           _ServerList<Fact>(
             store: store,
-            load: (api) => api.facts(),
-            empty: 'Nothing yet. Tell 9S about yourself, for example “I study engineering and I like short answers”.',
-            row: (f) => (f.text, null),
+            load: (api) async {
+              final order = _topics.keys.toList();
+              final facts = await api.facts();
+              // By topic, and the newest first.
+              return facts
+                ..sort((a, b) {
+                  final topic = order.indexOf(_topicOf(a)).compareTo(order.indexOf(_topicOf(b)));
+                  return topic != 0 ? topic : b.id.compareTo(a.id);
+                });
+            },
+            empty: 'Nothing yet. Let 9S interview you, or just tell it about yourself.',
+            row: (f) => (f.text, _sources[f.source]),
+            group: (f) => _topics[_topicOf(f)]!,
+            change: (api, f, text) => api.changeFact(f.id, text),
             remove: (api, f) => api.deleteFact(f.id),
           ),
         ],
       );
+}
+
+class _TrainingCard extends StatefulWidget {
+  const _TrainingCard(this.store, this.say);
+
+  final NinesStore store;
+  final void Function(String) say;
+
+  @override
+  State<_TrainingCard> createState() => _TrainingCardState();
+}
+
+class _TrainingCardState extends State<_TrainingCard> {
+  Training? _training;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final training = await widget.store.api.training();
+      if (mounted) setState(() => _training = training);
+    } on Exception catch (_) {
+      // The list below says that 9S can't be reached.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scores = _training?.scores ?? const [];
+    final result = scores.isEmpty
+        ? 'Not tested yet.'
+        : 'Tests, oldest first: ${[for (final s in scores) '${s.right} of ${s.of}'].join(', ')}';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(12)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Help 9S know you better', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        Text(result, style: const TextStyle(color: Nine.muted, height: 1.5)),
+        const SizedBox(height: 12),
+        Wrap(spacing: 10, runSpacing: 10, children: [
+          FilledButton(onPressed: () => widget.say('/interview'), child: const Text('Interview me')),
+          OutlinedButton(onPressed: () => widget.say('/quiz'), child: const Text('Test what 9S knows')),
+        ]),
+      ]),
+    );
+  }
 }

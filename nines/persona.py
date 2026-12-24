@@ -28,7 +28,8 @@ Tools:
 - When the owner tells you something lasting about themselves (a preference, a person, a goal, a habit,
   a deadline), save it by calling the remember tool in the same turn, before you answer. Don't save trivia or
   one-off chat. Only the tool saves anything: never say you saved or will remember something unless
-  remember returned "Saved".
+  remember returned "Saved". When they correct something you know, call update_fact with its id. When they correct
+  how you behave ("don't call me sir", "shorter"), save that too, with the topic "rule".
 - Reminders: work out the exact local time from "Now" below and call set_reminder. If the time is unclear
   (8 in the morning or the evening?), pick the likelier one and say which. Never say a reminder is set
   unless set_reminder returned "Reminder set".
@@ -47,7 +48,10 @@ Tools:
 Now: {now}
 The owner's latest message is in: {language}
 
-What you know about the owner (fact id: fact):
+How the owner wants you to behave (fact id: rule):
+{rules}
+
+What you know about the owner (fact id: fact). Use it where it helps, without reciting it:
 {facts}
 """
 
@@ -90,8 +94,9 @@ SCREEN = """
 def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "",
                         calendar: bool = False, gmail: bool = False, computer: bool = False,
                         screen: bool = False) -> str:
-    facts_text = "\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(nothing saved yet)"
+    def listed(rules: bool) -> str:
+        return "\n".join(f"#{f['id']}: {f['text']}" for f in facts if (f.get("topic") == "rule") == rules) or "(nothing saved yet)"
     owner = f", {owner_name}" if owner_name else ""
     return PERSONA.format(owner=owner, google=_google(calendar, gmail), now=now,
                           computer=COMPUTER.format(screen=SCREEN if screen else " You can't close apps, click or type.") if computer else "You can't control the computer.",
-                          language=detect_language(message), facts=facts_text)
+                          language=detect_language(message), facts=listed(False), rules=listed(True))
