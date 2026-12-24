@@ -97,6 +97,15 @@ Shell::Shell(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
     } else if (name == "setAutostart" && args && std::holds_alternative<bool>(*args)) {
       SetStartsWithWindows(std::get<bool>(*args));
       result->Success(flutter::EncodableValue(StartsWithWindows()));
+    } else if (name == "leaveOutOfPictures" && args && std::holds_alternative<bool>(*args)) {
+      const DWORD how = std::get<bool>(*args) ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+      ::SetWindowDisplayAffinity(window_, how);
+      ::SetWindowDisplayAffinity(::FindWindowW(L"NinesAvatar", nullptr), how);  // fails harmlessly without one
+      ::SetWindowDisplayAffinity(::FindWindowW(L"NinesThought", nullptr), how);
+      result->Success();
+    } else if (name == "showWindow") {
+      BringToFront();
+      result->Success();
     } else if (name == "exit") {
       result->Success();
       ::PostMessage(window_, kExitMessage, 0, 0);  // not now: this runs inside the engine

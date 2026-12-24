@@ -123,6 +123,8 @@ class Turn:
     """What has happened while answering one message."""
     channel: str = ""
     arabic: bool = False
+    asked: str = ""             # the owner's message itself
+    picture: str = ""           # the screen, as a data link for the AI; never saved
     seen: str = ""              # links may only come from here: the owner's messages and tool results
     read_outside: bool = False  # a web page or file was read, which may contain tricks
     receipts: list[str] = field(default_factory=list)  # shown to the owner, written by code

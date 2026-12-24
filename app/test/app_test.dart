@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nines_app/api.dart';
+import 'package:nines_app/avatar.dart';
 import 'package:nines_app/brain.dart';
 import 'package:nines_app/lists.dart';
 import 'package:nines_app/main.dart';
@@ -22,6 +23,7 @@ class FakeApi extends NinesApi {
   final List<String> received = [];
   double since = 0;
   String answer = 'hi there';
+  List<String> tools = [];
   Exception? down;
 
   void add(String role, String text, {String channel = 'web'}) => all.add(Message(
@@ -34,14 +36,21 @@ class FakeApi extends NinesApi {
   Future<SyncResult> sync(int after) async =>
       down != null ? throw down! : SyncResult(since, [for (final m in all) if (m.id > after && m.created > since) m]);
 
+  String doing = '';
+  Duration thinks = Duration.zero;
+
+  @override
+  Future<String> activity() async => doing;
+
   @override
   Future<ChatReply> chat(String text, {bool spoken = false}) async {
     received.add(text);
+    if (thinks > Duration.zero) await Future<void>.delayed(thinks);
     if (down != null) throw down!;
     if (text.startsWith('/')) return ChatReply('command: $text', saved: false);
     add('user', text);
     add('assistant', answer);
-    return ChatReply(answer, saved: true);
+    return ChatReply(answer, saved: true, tools: tools);
   }
 
   String words = '';
@@ -62,6 +71,10 @@ class FakeShell extends Shell {
 
   @override
   Future<void> notify(String title, String text) async => notes.add(text);
+  @override
+  Future<void> showWindow() async => notes.add('(window)');
+  @override
+  Future<void> leaveOutOfPictures(bool on) async => notes.add('(left out: $on)');
 }
 
 class FakeBrain extends Brain {
@@ -104,6 +117,42 @@ class FakePort extends VoicePort {
 
   @override
   Future<void> stopSpeaking() async => calls.add('stopSpeaking');
+}
+
+class FakeAvatarPort extends AvatarPort {
+  final List<String> calls = [];
+
+  @override
+  void connect() {}
+  @override
+  Future<bool> show(String folder, int? x, int? y, double size) async {
+    calls.add('show $x $y $size');
+    return true;
+  }
+
+  @override
+  Future<void> hide() async => calls.add('hide');
+  @override
+  Future<void> mood(String mood) async => calls.add(mood);
+  @override
+  Future<void> play(String mood) async => calls.add('play $mood');
+  bool thinks = true;
+
+  @override
+  Future<bool> think(String text) async {
+    calls.add('think $text');
+    return thinks;
+  }
+
+  @override
+  Future<void> level(double level) async {}
+}
+
+class TestAvatar extends Avatar {
+  TestAvatar(super.store, super.talk, super.port);
+
+  @override
+  String? get folder => 'pictures';
 }
 
 AppSettings tempSettings() => AppSettings(File('${Directory.systemTemp.createTempSync('nines').path}/settings.json'));
@@ -378,6 +427,179 @@ void main() {
     });
   });
 
+  group('the character', () {
+    late FakeApi api;
+    late FakePort port;
+    late FakeAvatarPort body;
+    late FakeShell shell;
+    late NinesStore store;
+    late Talk talk;
+    late Avatar avatar;
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+
+    setUp(() async {
+      api = FakeApi();
+      port = FakePort();
+      body = FakeAvatarPort();
+      shell = FakeShell();
+      store = NinesStore(tempSettings(), shell, brain: FakeBrain(), connect: (_) => api)..start();
+      await settle();
+      talk = Talk(store, port);
+      avatar = TestAvatar(store, talk, body);
+      await avatar.start();
+    });
+    tearDown(() {
+      avatar.dispose();
+      store.dispose();
+    });
+
+    test('follows a conversation', () async {
+      body.onEvent!('tap', {});
+      await settle();
+      api.words = 'hello';
+      port.event('heard', Uint8List(4));
+      await settle();
+      port.event('spoken');
+      await settle();
+      expect(body.calls, ['show null null 0.85', 'idle', 'listening', 'understanding', 'working', 'play greeting', 'speaking', 'idle']);
+    });
+
+    test('shows that something was done, but not while it waits for a yes', () async {
+      api.tools = ['open_app'];
+      await store.send('open spotify');
+      expect(body.calls, contains('play opening'));
+      body.calls.clear();
+      api
+        ..tools = ['delete_file']
+        ..answer = 'OK\n\n▸ ⏳ Not done yet. I need your OK:';
+      await store.send('delete it');
+      await settle();
+      expect(body.calls, ['working', 'asking']);
+      body.onEvent!('tap', {}); // shows the question, and doesn't listen for the yes
+      await settle();
+      expect(shell.notes, ['(window)']);
+      expect(port.calls, isEmpty);
+      expect(moodOf(store, talk, DateTime.now().add(const Duration(minutes: 31))), 'idle');
+    });
+
+    test('shows each thing while it happens, and reacts to words', () async {
+      api
+        ..tools = ['web_search', 'send_email']
+        ..doing = 'send_email'
+        ..thinks = const Duration(milliseconds: 600);
+      await store.send('mail them the news');
+      await settle();
+      expect(body.calls.skip(1), ['idle', 'working', 'mail', 'play done', 'idle']);
+      const chat = ChatReply('ok', saved: true);
+      for (final (words, mood) in [
+        ('Thank you!', 'thanks'), ('شكرا يا 9S', 'thanks'), ('hello', 'greeting'), ('ازيك', 'greeting'), //
+        ('ارقص', 'music'), ('show me your sword', 'fighting'), ('what is 2+2', null), ('this is it', null),
+      ]) {
+        expect(momentOf(words, chat, 'working'), mood, reason: words);
+      }
+    });
+
+    test('waves at reminders and sits down when 9S is away', () async {
+      store.settings.lastSeen = 1;
+      api
+        ..add('user', 'x')
+        ..add('assistant', '⏰ Study', channel: 'reminder');
+      await store.sync();
+      await settle();
+      expect(body.calls, containsAllInOrder(['think ⏰ Study', 'play reminder']));
+      expect(shell.notes, isEmpty); // not twice
+      await avatar.hide(true); // nobody to show it, so Windows does
+      api.add('assistant', '⏰ **Read** [this](https://a.com)', channel: 'reminder');
+      await store.sync();
+      await settle();
+      expect(shell.notes, ['⏰ **Read** [this](https://a.com)']);
+      expect(plainText('⏰ **Read** [this](https://a.com)\n\n▸ now'), '⏰ Read this\nnow');
+      await avatar.hide(false);
+      store.link = Link.offline;
+      expect(moodOf(store, talk, DateTime.now()), 'offline');
+    });
+
+    test('remembers its place, and the switch in Settings', () async {
+      body.onEvent!('place', {'x': 300, 'y': 900, 'size': 1.2});
+      await avatar.setOn(false);
+      expect(body.calls.last, 'hide');
+      body.calls.clear();
+      await avatar.start();
+      port.event('wake'); // off is off, even when called
+      await settle();
+      expect(body.calls, isEmpty);
+      await avatar.setOn(true);
+      expect(body.calls.first, 'show 300 900 1.2');
+    });
+
+    test('asks about the screen from its menu, with its own windows out of the way', () async {
+      api
+        ..answer = 'A web page.'
+        ..tools = ['look_at_screen'];
+      body.onEvent!('look', {});
+      await settle();
+      expect(api.received, ["What's on my screen?"]);
+      expect(shell.notes, ['(left out: true)', '(left out: false)']);
+      expect(body.calls, contains('play looking'));
+      expect(port.said.single.text, 'A web page.');
+      shell.notes.clear();
+      await store.send('take a screenshot of the screen');
+      expect(shell.notes, isEmpty);
+    });
+
+    test('hides when told to, and comes back when called', () async {
+      Future<void> hear(String words, {bool named = true}) async {
+        api
+          ..words = words
+          ..named = named;
+        port.event('wake');
+        port.event('heard', Uint8List(4));
+        await settle();
+      }
+
+      expect(await store.send('9S, hide!'), 'OK. Call me when you need me.');
+      expect(api.received, isEmpty); // no AI needed
+      expect([avatar.visible, store.settings.avatarHidden], [false, true]);
+      await avatar.start(); // still hidden after a restart
+      expect(avatar.visible, isFalse);
+
+      port.event('wake');
+      await settle();
+      expect(avatar.visible, isTrue);
+      expect(body.calls.last, 'listening');
+      port.event('nothing'); // only its name was said, so it stays
+      await settle();
+      expect(avatar.visible, isTrue);
+
+      await hear('اختفي');
+      expect([avatar.visible, port.said.single.text], [false, 'حاضر، ناديني لما تحتاجني.']);
+      port.event('spoken');
+      await hear('some film', named: false); // nobody called it
+      expect([avatar.visible, store.settings.avatarHidden], [false, true]);
+      await hear('what time is it');
+      expect(avatar.visible, isTrue);
+
+      body.onEvent!('hide', {}); // from its menu
+      await settle();
+      expect(avatar.visible, isFalse);
+      expect(await store.send('ارجع'), 'أنا هنا.');
+      await settle();
+      expect(avatar.visible, isTrue);
+    });
+
+    test('knows an order to hide from a question about hiding', () {
+      for (final yes in ['hide', 'Hide yourself please', 'استخبى يا 9S', '9S اختفي دلوقتي']) {
+        expect(wantsHidden(yes), isTrue, reason: yes);
+      }
+      for (final no in ['come back', 'اظهر', '9S', 'انت فين؟']) {
+        expect(wantsHidden(no), isFalse, reason: no);
+      }
+      for (final other in ['how do I hide a file', 'hide the taskbar', 'when does the bus come back', 'ارجع للموضوع']) {
+        expect(wantsHidden(other), isNull, reason: other);
+      }
+    });
+  });
+
   testWidgets('every page opens, wide and narrow', (tester) async {
     final api = FakeApi()
       ..add('user', 'ازيك')
@@ -387,7 +609,8 @@ void main() {
       tester.view
         ..physicalSize = size
         ..devicePixelRatio = 1;
-      await tester.pumpWidget(NinesApp(store, Talk(store, FakePort())));
+      final talk = Talk(store, FakePort());
+      await tester.pumpWidget(NinesApp(store, talk, TestAvatar(store, talk, FakeAvatarPort())));
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('نعم، نفّذ'), findsOneWidget);
       for (final (page, expected) in [('Reminders', 'أذاكر فيزيا'), ('Memory', 'Likes tea'), ('Settings', '9S address')]) {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'avatar.dart';
 import 'brain.dart';
 import 'lists.dart';
 import 'store.dart';
@@ -8,10 +9,11 @@ import 'theme.dart';
 import 'voice.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage(this.store, this.talk, {super.key});
+  const SettingsPage(this.store, this.talk, this.avatar, {super.key});
 
   final NinesStore store;
   final Talk talk;
+  final Avatar avatar;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -141,6 +143,14 @@ class _SettingsPageState extends State<SettingsPage> {
         if (widget.talk.available) ...[
           const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Divider()),
           _voice(),
+        ],
+        if (widget.avatar.folder != null) ...[
+          const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Divider()),
+          _switch('Show 9S on the desktop', 'Click it to talk, drag it to move it, right-click it for its size. Say "hide" to hide it, and call it to bring it back.',
+              widget.store.settings.avatar, (on) async {
+            await widget.avatar.setOn(on);
+            if (mounted) setState(() {});
+          }),
         ],
         if (widget.store.shell.canStartWithSystem) ...[
           const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Divider()),

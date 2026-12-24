@@ -244,6 +244,7 @@ Say or type it, in Arabic or English:
 | Apps and websites | "open Spotify", "افتح يوتيوب ودور على شرح الفيزياء" |
 | Sound and media | "وطي الصوت", "volume 40", "pause the music", "next song" |
 | Screen and power | "take a screenshot", "اقفل الشاشة", "shut down the laptop" |
+| What you see | "what's on my screen?", "what does this error mean?", "اشرحلي اللي على الشاشة" |
 | Files | "find my physics report and open it", "what is my last download?", "move it to the desktop" |
 
 - **It asks first** before it moves, renames or deletes anything, and before sleep, restart or shutdown. Deleted files go
@@ -252,9 +253,37 @@ Say or type it, in Arabic or English:
   their folder, not started.
 - **It only sees** Desktop, Documents, Downloads, Pictures, Music, Videos and your `DOCS_DIRS`, without hidden files and
   9S itself. When you ask about files, their names (not their contents) go to the AI. Screenshots stay on the computer.
+- **It looks at your screen only when you ask about it.** Then one picture of that screen goes to Google's AI (or
+  OpenRouter), and 9S doesn't keep it. Close anything private first: secrets in a picture can't be hidden the way they
+  are in text. Web pages and emails can't make it look.
 - Simple orders work without the AI, so they are instant. For the rest, 9S tells you if nothing was really done.
-- It can't close apps, click or type yet. To turn all of this off, set `COMPUTER_CONTROL=0` in `.env`.
+- It can't close apps, click or type yet (phase 8). To turn all of this off, set `COMPUTER_CONTROL=0` in `.env`.
 - These orders also work from Telegram, for you only.
+
+## The character on the desktop
+
+9S stands on your desktop, above the other windows, with nothing behind it. It listens, thinks and talks with you, and has
+an animation for each thing it does: searching the web, reading documents, email, calendar, reminders, remembering,
+opening apps, files, deleting, volume, music, screenshots and power. It also reacts when you greet it, thank it, or ask
+it to dance or fight.
+
+- **Click** it to talk, **drag** it to move it, **right-click** it for its size, the chat, or to hide it until you call.
+- If it asks for a yes or no, a click opens the chat with the question.
+- **Notifications**, such as reminders, appear in a thought cloud above its head. Click the cloud to open the chat, or its
+  cross to close it. It goes by itself after 30 seconds at the computer. While 9S is hidden, Windows shows them.
+- While it has nothing to do, it strolls, runs, practises with its sword, sits, stretches, reads, dances or plays with its
+  pod. Its menu can also ask what is on your screen.
+- It is always there, also over films. Say or type **"hide"** (اختفي) and it goes away until you call it: say "9S", press
+  Ctrl+Alt+9, or type "come back" (ارجع). A switch in Settings turns it off completely.
+
+The pictures aren't in this repository, because the art isn't ours to publish. With the three sheets in `data/avatar-art`,
+this cuts the character out and draws the things it carries:
+
+```
+.venv\Scripts\python.exe tools\make_avatar.py
+```
+
+Without pictures in `data/avatar`, 9S works the same, only without the character.
 
 ## Roadmap
 
@@ -271,12 +300,24 @@ Say or type it, in Arabic or English:
 - [x] **Phase 5: voice.** Say "9S" and talk in Arabic or English, and it answers out loud
 - [x] **Phase 6: computer control.** Open apps and websites, find and manage files, volume, media, screenshots.
   Risky actions wait for your yes
-- [ ] **Phase 7: always at hand.** A shortcut that opens a small 9S over any window, and questions about what is on
-  the screen
-- [ ] **Phase 8: acts by itself.** Tasks with several steps, routines, and useful warnings before you ask
+- [x] **Phase 7: living avatar.** 9S as an animated pixel character that is always on the screen, with an animation for
+  each thing it does. Ask it about what is on your screen
+- [ ] **Phase 8: uses the screen for you.** When you tell it to, 9S reads the screen and works in it: it clicks, types,
+  scrolls and closes apps, step by step. Only on your order, you see every step and can stop it at once, it asks before
+  it sends, buys or deletes anything, and it never types passwords
+- [ ] **Phase 9: better voices.** Natural male voices, above all Egyptian Arabic, that stay free
+- [ ] **Phase 10: knows you.** A training phase: 9S interviews you, learns from your corrections and habits, and is
+  tested on how well it knows you. You can see and delete everything it learned
+- [ ] **Phase 11: learns from the internet.** Give it a topic, and it reads good sources, keeps what it learned with
+  links, and keeps it up to date
+- [ ] **Phase 12: acts by itself.** Tasks with several steps, routines, and useful warnings before you ask
 
 **Only after the desktop is finished:**
 
-- [ ] Always-on server (Oracle Cloud Always Free) with HTTPS, so 9S works when the laptop is off
-- [ ] Android and Linux apps from the same Flutter project, sharing chats, memory and reminders
-- [ ] WhatsApp (own number, texts and voice notes)
+- [ ] **Phase 13:** always-on server (Oracle Cloud Always Free) with HTTPS, so 9S works when the laptop is off
+- [ ] **Phase 14:** its own WhatsApp and Telegram accounts, on its own phone number
+- [ ] **Phase 15:** Android and Linux apps from the same Flutter project, sharing chats, memory and reminders
+
+**The finale:**
+
+- [ ] **Phase 16: 3D interface.** A Tony Stark style hologram screen that you control with your hands through the camera

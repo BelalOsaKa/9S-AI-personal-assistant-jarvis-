@@ -24,6 +24,11 @@ class AppSettings {
         ..brainFolder = data['brainFolder'] as String? ?? ''
         ..wakeWord = data['wakeWord'] as bool? ?? false
         ..speakAnswers = data['speakAnswers'] as bool? ?? true
+        ..avatar = data['avatar'] as bool? ?? true
+        ..avatarHidden = data['avatarHidden'] as bool? ?? false
+        ..avatarX = data['avatarX'] as int?
+        ..avatarY = data['avatarY'] as int?
+        ..avatarSize = (data['avatarSize'] as num?)?.toDouble() ?? 0.85
         ..lastSeen = data['lastSeen'] as int? ?? 0;
     } on Exception catch (_) {
       // First start, or a damaged file: use the defaults.
@@ -37,6 +42,10 @@ class AppSettings {
   String brainFolder = ''; // where the 9S project is, if it runs on this computer
   bool wakeWord = false; // listen for "9S" all the time
   bool speakAnswers = true; // read the answer aloud when the question was spoken
+  bool avatar = true; // the character on the desktop
+  bool avatarHidden = false; // told to hide, until it is called
+  int? avatarX, avatarY; // where it stands, in screen pixels
+  double avatarSize = 0.85;
   int lastSeen = 0; // newest message this device has shown
 
   void save() {
@@ -48,6 +57,11 @@ class AppSettings {
         'brainFolder': brainFolder,
         'wakeWord': wakeWord,
         'speakAnswers': speakAnswers,
+        'avatar': avatar,
+        'avatarHidden': avatarHidden,
+        'avatarX': avatarX,
+        'avatarY': avatarY,
+        'avatarSize': avatarSize,
         'lastSeen': lastSeen,
       }));
     } on FileSystemException catch (_) {

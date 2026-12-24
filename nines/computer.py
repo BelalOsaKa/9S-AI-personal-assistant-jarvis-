@@ -6,8 +6,10 @@ Start menu, and files only from the owner's own folders. What needs a "yes" is d
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import difflib
+import io
 import json
 import os
 import re
@@ -187,6 +189,39 @@ class Computer:
         path = folder / f"9S {datetime.now():%Y-%m-%d %H-%M-%S}.png"
         picture.save(path)
         return f"Saved the screenshot as {self.short(path)}. It stays on this computer and you can't see it."
+
+    def look(self) -> str:
+        """The screen the owner is using, as a data link for an AI that can see. Nothing is saved."""
+        try:
+            picture = self._grab().convert("RGB")
+        except OSError as exc:
+            raise ComputerError("the screen can't be seen, probably because it is locked.") from exc
+        picture.thumbnail((1920, 1920))
+        out = io.BytesIO()
+        picture.save(out, "JPEG", quality=85)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+
+    def _grab(self):
+        from PIL import ImageGrab
+
+        user32 = ctypes.WinDLL("user32")
+        for name in ("SetThreadDpiAwarenessContext", "GetForegroundWindow", "MonitorFromWindow"):
+            getattr(user32, name).restype = ctypes.c_void_p
+        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        before = user32.SetThreadDpiAwarenessContext(-4)  # real pixels, also when Windows enlarges things
+        try:
+            everything = ImageGrab.grab(all_screens=True)
+            info = (wintypes.DWORD * 10)(40)  # size, the screen's edges, the work area, flags
+            if not user32.GetMonitorInfoW(user32.MonitorFromWindow(user32.GetForegroundWindow(), 1), info):
+                return everything
+            left, top, right, bottom = (ctypes.c_long(v).value for v in info[1:5])
+            x, y = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+            return everything.crop((left - x, top - y, right - x, bottom - y))
+        finally:
+            if before:
+                user32.SetThreadDpiAwarenessContext(before)
 
     def power(self, action: str) -> str:
         if action == "lock":

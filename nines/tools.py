@@ -22,6 +22,7 @@ from .computer import KINDS, MEDIA_KEYS, Computer, ComputerError
 from .documents import Documents
 from .google import Calendar, Gmail, GoogleError, add_event_link
 from .memory import Memory
+from .orders import may_look
 from .reminders import Reminders
 from .safety import ActionLog, Pending, Redactor, Turn, link_was_seen
 
@@ -61,6 +62,9 @@ def _is_public_host(host: str) -> bool:
     return True
 
 
+LOOK_AGAIN_SECONDS = 300  # a question soon after a look may be about the same screen
+
+
 @dataclass
 class Tool:
     schema: dict
@@ -94,6 +98,8 @@ class Toolbox:
         self.reminders = Reminders(memory, self.tz)
         self.log = ActionLog(memory, Redactor())
         self.turn = Turn()
+        self.looked = -1e9  # when the screen was last seen
+        self.doing = ""  # the tool in use for the current answer, shown by the avatar
         self._tools: dict[str, Tool] = {}
         self._register_defaults()
 
@@ -140,6 +146,7 @@ class Toolbox:
         return await self._call(self._tools[action.tool], action.tool, action.args, "approved")
 
     async def _call(self, tool: Tool, name: str, args: dict, status: str) -> str:
+        self.doing = name
         try:
             result = await tool.fn(**args)
         except (GoogleError, ComputerError) as exc:
@@ -361,6 +368,9 @@ class Toolbox:
             pc.move_file, confirm=self._confirm_move)
         add("delete_file", "Move a file or folder to the Recycle Bin.", {"path": path}, ["path"],
             pc.delete_file, confirm=self._confirm_delete)
+        self.register(_schema(
+            "look_at_screen", "See what is on the owner's computer screen now. Only when they ask about something on it, "
+            "such as an error, a page or an exercise in front of them.", {}, []), self.look_at_screen, outside=True)
 
     def _say(self, arabic: str, english: str) -> str:
         return arabic if self.turn.arabic else english
@@ -371,6 +381,16 @@ class Toolbox:
     def _confirm_website(self, url: str) -> str:
         """After reading outside text, a link could have been made up to carry the owner's data away."""
         return "" if link_was_seen(url, self.turn.seen) else self._say(f"فتح {url}", f"Open {url}")
+
+    async def look_at_screen(self) -> str:
+        # The picture leaves this computer, so neither a web page nor the AI alone can decide to take it.
+        asked = may_look(self.turn.asked) or time.monotonic() - self.looked < LOOK_AGAIN_SECONDS
+        if self.turn.read_outside or not asked:
+            return ("Error: you may only look when the owner asks for it in their message. "
+                    "Tell them to say: look at my screen (بص على الشاشة).")
+        self.turn.picture = await asyncio.to_thread(self.computer.look)
+        self.looked = time.monotonic()
+        return "The picture of the screen follows."
 
     async def open_website(self, url: str) -> str:
         url = str(url).strip()

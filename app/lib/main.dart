@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'avatar.dart';
 import 'chat_page.dart';
 import 'lists.dart';
 import 'settings.dart';
@@ -21,29 +22,33 @@ void main() {
   store.start();
   final talk = Talk(store, VoicePort());
   unawaited(talk.start());
-  runApp(NinesApp(store, talk));
+  final avatar = Avatar(store, talk, AvatarPort());
+  unawaited(avatar.start());
+  runApp(NinesApp(store, talk, avatar));
 }
 
 class NinesApp extends StatelessWidget {
-  const NinesApp(this.store, this.talk, {super.key});
+  const NinesApp(this.store, this.talk, this.avatar, {super.key});
 
   final NinesStore store;
   final Talk talk;
+  final Avatar avatar;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: '9S',
         debugShowCheckedModeBanner: false,
         theme: Nine.theme(),
-        home: Home(store, talk),
+        home: Home(store, talk, avatar),
       );
 }
 
 class Home extends StatefulWidget {
-  const Home(this.store, this.talk, {super.key});
+  const Home(this.store, this.talk, this.avatar, {super.key});
 
   final NinesStore store;
   final Talk talk;
+  final Avatar avatar;
 
   @override
   State<Home> createState() => _HomeState();
@@ -72,7 +77,7 @@ class _HomeState extends State<Home> {
       Offstage(offstage: _page != 0, child: TickerMode(enabled: _page == 0, child: ChatPage(widget.store, widget.talk))),
       if (_page == 1) RemindersPage(widget.store),
       if (_page == 2) MemoryPage(widget.store),
-      if (_page == 3) SettingsPage(widget.store, widget.talk),
+      if (_page == 3) SettingsPage(widget.store, widget.talk, widget.avatar),
     ]);
     return Scaffold(
       body: SafeArea(

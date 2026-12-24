@@ -2,10 +2,13 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
+#include "avatar.h"
 #include "shell.h"
 #include "voice.h"
 #include "win32_window.h"
@@ -37,6 +40,11 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<Shell> shell_;
 
   std::unique_ptr<Voice> voice_;
+
+  // The character on the desktop. The Dart side is lib/avatar.dart.
+  void ConnectAvatar();
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> avatar_channel_;
+  std::unique_ptr<Avatar> avatar_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

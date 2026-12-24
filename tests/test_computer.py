@@ -1,16 +1,23 @@
 """Tests for computer control. Nothing is really opened, pressed or turned off: those calls are recorded instead."""
 
+import base64
+import io
+import json
 import os
 import sys
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from fastapi.testclient import TestClient
 from test_core import completion, make_agent, make_settings, run
 from test_safety import call
 
 from nines.computer import App, Computer, ComputerError, known_folders, match_apps
-from nines.orders import simple_order, wants_action
+from nines.config import ProviderSettings
+from nines.llm import LLMError, Router
+from nines.orders import simple_order, wants_action, wants_look
+from nines.safety import Turn
 from nines.tools import Toolbox
 from nines.web import create_app
 
@@ -39,6 +46,10 @@ class FakeComputer(Computer):
 
     def _show(self, path):
         self.did.append(f"show {path.name}")
+
+    def _grab(self):
+        self.did.append("look")
+        return Image.new("RGB", (2500, 1400), "white")
 
     def _press(self, key):
         self.did.append(key)
@@ -224,6 +235,22 @@ def test_other_websites_cannot_talk_to_9s(tmp_path, headers, allowed):
         assert (client.post("/api/chat", json={"message": "hi"}, headers=headers).status_code == 200) is allowed
 
 
+def test_the_avatar_can_see_what_9s_is_doing(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(agent.tools.doing)
+        return completion("It is noon.") if len(seen) > 1 else call("get_datetime")
+    agent = make_agent(tmp_path, handler)
+    app = create_app(make_settings(tmp_path), agent, start_telegram=False)
+    local = {"host": "localhost:8909"}
+    with TestClient(app, client=("127.0.0.1", 5000)) as client:
+        client.post("/api/chat", json={"message": "what time is it"}, headers=local)
+        assert seen == ["", "get_datetime"]
+        assert client.get("/api/activity", headers=local).json() == {"tool": ""}
+        assert client.get("/api/activity", headers={"host": "evil.example"}).status_code == 403
+
+
 # ---------- orders without an AI ----------
 
 @pytest.mark.parametrize("said, tool, args", [
@@ -287,3 +314,76 @@ def _then_fail(handler):
         asked.append(1)
         return handler(request) if len(asked) == 1 else httpx.Response(500)
     return new
+
+
+# ---------- looking at the screen ----------
+
+@pytest.mark.parametrize("said, look", [
+    ("what's on my screen?", True), ("9S, look at my screen and help me", True), ("translate the text on the screen", True),
+    ("بص على الشاشة وقولي الغلط فين", True), ("إيه اللي قدامي ده؟", True), ("اشرحلي اللي على الشاشة", True),
+    ("شايف ايه على شاشتي", True), ("take a screenshot", False), ("my phone screen is broken, what do I see on the screen", False),
+    ("what is the best screen size", False), ("open YouTube on the screen", False), ("اقفل الشاشة", False),
+    ("الشاشة بتاعة الموبايل فيها ايه", False), ("what is the capital of France", False)])
+def test_questions_about_the_screen(said, look):
+    assert wants_look(said) is look
+
+
+def seeing(tmp_path, pc, replies):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return replies.pop(0)
+    agent = make_agent(tmp_path, handler)
+    agent.tools = Toolbox(agent.memory, "Africa/Cairo", computer=pc)
+    return agent, requests
+
+
+def pictures(request):
+    return [part for m in request["messages"] if isinstance(m["content"], list) for part in m["content"]
+            if part["type"] == "image_url"]
+
+
+def test_it_sees_the_screen_when_asked(tmp_path, pc):
+    agent, requests = seeing(tmp_path, pc, [completion("A white page.")])
+    answer = run(agent.reply("what's on my screen?"))
+    assert (answer.text, answer.tools_used, pc.did) == ("A white page.", ["look_at_screen"], ["look"])
+    link = pictures(requests[0])[0]["image_url"]["url"]
+    picture = Image.open(io.BytesIO(base64.b64decode(link.split(",")[1])))
+    assert picture.size == (1920, 1075)
+    assert "base64" not in str(agent.memory.recent("main", 20)) + str(agent.tools.log.recent())  # nothing is kept
+
+
+def test_the_ai_may_look_for_an_unclear_question_but_not_on_its_own(tmp_path, pc):
+    agent, requests = seeing(tmp_path, pc, [
+        call("look_at_screen"), completion("Sorry, ask me to look."),
+        call("look_at_screen"), completion("The disk is full."), call("look_at_screen"), completion("Click OK.")])
+    run(agent.reply("tell me a joke"))
+    assert pc.did == [] and not pictures(requests[1])
+    assert run(agent.reply("what does this error mean?")).text == "The disk is full."
+    assert pc.did == ["look"] and pictures(requests[3])
+    run(agent.reply("so what do I press"))  # goes on about the same screen
+    assert pc.did == ["look", "look"]
+
+
+def test_a_web_page_cannot_make_it_look(tmp_path, pc):
+    agent, _ = seeing(tmp_path, pc, [])
+    agent.tools.turn = Turn(asked="what is this", read_outside=True)
+    assert run(agent.tools.run("look_at_screen", {})).find("Error: you may only look") >= 0
+    assert pc.did == []
+
+
+def test_a_locked_screen_and_an_ai_that_cannot_see(tmp_path, pc):
+    def locked():
+        raise OSError("screen grab failed")
+    pc._grab = locked
+    agent, requests = seeing(tmp_path, pc, [completion("It is locked.")])
+    run(agent.reply("what's on my screen?"))
+    assert not pictures(requests[0]) and "locked" in requests[0]["messages"][-1]["content"]
+
+
+def test_text_in_a_picture_question_goes_only_to_models_that_see():
+    groq = ProviderSettings("groq", "https://groq.test", "k", "m", True)
+    router = Router({"groq": groq}, ["groq"], ["groq"])
+    with pytest.raises(LLMError, match="Gemini"):
+        run(router.chat([{"role": "user", "content": [{"type": "text", "text": "x"}]}]))

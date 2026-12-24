@@ -21,6 +21,8 @@ log = logging.getLogger("nines.llm")
 
 SLOW_SECONDS = 20  # give up on a stuck model after this long, if another one can answer
 SLOW_SPOKEN_SECONDS = 7  # the same when someone is waiting to hear the answer
+SLOW_PICTURE_SECONDS = 15  # pictures take longer to understand
+CAN_SEE = {"gemini", "openrouter"}  # providers whose models understand pictures
 REST_SECONDS = 600  # how long to skip a model that is overloaded or gone
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -176,12 +178,17 @@ class Router:
                   for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1] if p.enabled]
         if not models:
             raise LLMError("No AI provider is set up. Add at least one API key to the .env file.")
+        picture = any(isinstance(m.get("content"), list) for m in messages)
+        if picture:
+            models = [p for p in models if p.name in CAN_SEE]
+            if not models:
+                raise LLMError("Looking at the screen needs a Gemini key (README, step 1).")
         # The only way out to an AI, so secrets are removed here, wherever they came from.
         messages = [{**m, "content": self.redactor.clean(m["content"])} if isinstance(m.get("content"), str)
                     else m for m in messages]
         # Resting models come last: trying them is better than not answering.
         models = sorted(models, key=lambda p: not p.ready)
-        slow = SLOW_SPOKEN_SECONDS if spoken else SLOW_SECONDS
+        slow = SLOW_SECONDS if not spoken else SLOW_PICTURE_SECONDS if picture else SLOW_SPOKEN_SECONDS
         errors: list[LLMError] = []
         for i, provider in enumerate(models):
             last = i == len(models) - 1

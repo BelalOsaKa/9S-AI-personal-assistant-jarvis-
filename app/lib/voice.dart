@@ -66,6 +66,7 @@ class Talk extends ChangeNotifier {
   bool wakeWordOn = false;
   int _turn = 0; // goes up with everything new, so late answers are ignored
   bool _askedBack = false;
+  bool misheard = false; // it only sounded like "9S"
   bool _woken = false; // started by hearing "9S", not by a button
 
   bool get available => port.available;
@@ -95,7 +96,7 @@ class Talk extends ChangeNotifier {
 
   Future<void> listen() async {
     final turn = ++_turn;
-    _woken = false;
+    _woken = misheard = false;
     if (store.link != Link.online) return _set(TalkState.quiet, "9S isn't connected yet.");
     final ok = await port.listen();
     if (turn != _turn) return;
@@ -129,6 +130,7 @@ class Talk extends ChangeNotifier {
       case 'wake':
         _turn++;
         _woken = true;
+        misheard = false;
         _set(TalkState.listening);
       case 'level' when state == TalkState.listening:
         level = value! as double;
@@ -165,12 +167,25 @@ class Talk extends ChangeNotifier {
     }
     if (turn != _turn) return;
     // Nobody said "9S", it only sounded like it. A TV must not give orders.
-    if (_woken && !named) return _set(TalkState.quiet);
+    if (_woken && !named) {
+      misheard = true;
+      return _set(TalkState.quiet);
+    }
     // Only the name: the question comes now.
     if (_woken && text.isEmpty) return listen();
     // "Stop" ends the talk, unless 9S is waiting for a yes or no: then it means no.
     if (text.isEmpty) return _set(TalkState.quiet, "I didn't catch that.");
     if (_stop.hasMatch(text) && !store.asksForYes) return _set(TalkState.quiet);
+    await _reply(text, turn);
+  }
+
+  /// Asks something without the microphone, and answers aloud.
+  Future<void> ask(String text) async {
+    if (state != TalkState.quiet || store.thinking) return;
+    await _reply(text, ++_turn);
+  }
+
+  Future<void> _reply(String text, int turn) async {
     _set(TalkState.answering);
     while (store.thinking) {
       await Future<void>.delayed(const Duration(milliseconds: 100));

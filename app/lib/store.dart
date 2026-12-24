@@ -31,6 +31,17 @@ class NinesStore extends ChangeNotifier {
   List<String> providers = [];
   bool thinking = false;
 
+  /// The tool 9S is using for the answer it is working on.
+  String activity = '';
+
+  /// For the character on the desktop.
+  /// Shows a notification; false if it can't now, and then Windows shows it.
+  Future<bool> Function(String text)? onNotification;
+  void Function(String question, ChatReply reply)? onAnswer;
+
+  /// Orders for the character itself. Returns its answer, or null if the text is something else.
+  String? Function(String text)? onOrder;
+
   List<Message> _shared = []; // the same on every device
   List<Message> _local = []; // not saved by 9S: commands, errors, the message being sent
   double _since = 0;
@@ -146,7 +157,7 @@ class NinesStore extends ChangeNotifier {
         changed = true;
         // lastSeen is 0 on a new device: don't replay old reminders there.
         if (m.isReminder && settings.lastSeen > 0 && m.id > settings.lastSeen) {
-          unawaited(shell.notify('9S', m.text));
+          unawaited(_notify(m.text));
         }
       }
       if (_lastId > settings.lastSeen || settings.lastSeen == 0) {
@@ -164,17 +175,55 @@ class NinesStore extends ChangeNotifier {
   }
 
   /// Returns the answer, or null if there is none.
+  static final _aboutScreen = RegExp(r'\b(screen|this|that|here|see|look)\b|شاش|قدامي|ده|دي|شايف|شوف|بص', caseSensitive: false);
+  static final _screenshot = RegExp(r'screen ?shot|سكرين|صور', caseSensitive: false); // the owner's own pictures show everything
+
+  Future<void> _notify(String text) async {
+    if (await onNotification?.call(text) != true) await shell.notify('9S', text);
+  }
+
+  Future<void> _watchActivity() async {
+    if (_watching) return;
+    _watching = true;
+    try {
+      final now = await api.activity();
+      if (thinking && now != activity) {
+        activity = now;
+        notifyListeners();
+      }
+    } on Exception {
+      // Only the character needs it.
+    } finally {
+      _watching = false;
+    }
+  }
+
+  bool _watching = false;
+
   Future<String?> send(String text, {bool spoken = false}) async {
     text = text.trim();
     if (text.isEmpty || thinking) return null;
+    final done = asksForYes ? null : onOrder?.call(text);
+    if (done != null) {
+      _local
+        ..add(Message(role: 'user', text: text, created: _now()))
+        ..add(Message(role: 'assistant', text: done, created: _now() + 0.001));
+      notifyListeners();
+      return done;
+    }
     final generation = _generation;
     final mine = Message(role: 'user', text: text, created: _now());
     _local.add(mine);
     thinking = true;
+    activity = '';
     notifyListeners();
+    final watch = Timer.periodic(const Duration(milliseconds: 400), (_) => _watchActivity());
+    final aboutScreen = _aboutScreen.hasMatch(text) && !_screenshot.hasMatch(text);
     try {
+      if (aboutScreen) await shell.leaveOutOfPictures(true);
       final reply = await api.chat(text, spoken: spoken);
       if (generation != _generation) return null;
+      onAnswer?.call(text, reply);
       if (reply.saved) {
         // A sync may already be under way from before the answer was ready.
         while (_syncing) {
@@ -193,7 +242,10 @@ class NinesStore extends ChangeNotifier {
       _local.add(Message(role: 'error', text: why, created: _now()));
       return null;
     } finally {
+      watch.cancel();
+      if (aboutScreen) unawaited(shell.leaveOutOfPictures(false));
       thinking = false;
+      activity = '';
       notifyListeners();
     }
   }

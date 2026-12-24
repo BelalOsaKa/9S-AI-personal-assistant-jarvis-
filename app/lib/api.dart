@@ -56,10 +56,11 @@ class SyncResult {
 }
 
 class ChatReply {
-  const ChatReply(this.text, {required this.saved});
+  const ChatReply(this.text, {required this.saved, this.tools = const []});
 
   final String text;
   final bool saved; // it will arrive with the next sync
+  final List<String> tools; // what 9S used for it
 }
 
 /// 9S answered, but said no. [status] is the HTTP code.
@@ -162,9 +163,14 @@ class NinesApi {
   }
 
   /// Can take minutes when the free AI models are busy.
+  /// The tool 9S is using at this moment, or nothing.
+  Future<String> activity() async =>
+      (await _send('GET', '/api/activity', timeout: const Duration(seconds: 3)) as Map)['tool'] as String? ?? '';
+
   Future<ChatReply> chat(String text, {bool spoken = false}) async {
     final data = await _send('POST', '/api/chat', body: {'message': text, 'spoken': spoken}, timeout: const Duration(minutes: 6));
-    return ChatReply(data['reply'] as String, saved: data['saved'] as bool? ?? false);
+    return ChatReply(data['reply'] as String,
+        saved: data['saved'] as bool? ?? false, tools: (data['tools'] as List? ?? const []).cast<String>());
   }
 
   /// The words in a WAV recording, empty if nobody spoke, and whether 9S was called by name.

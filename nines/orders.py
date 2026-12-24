@@ -80,6 +80,27 @@ def wants_action(text: str) -> bool:
     return _WANTS_ACTION.match(_plain(text)) is not None
 
 
+# Questions about what is on the screen. A picture of it goes to the AI, so only the owner's own words count.
+_LOOK = re.compile(
+    r"\b(?:on|at|from|in|read|see|check|describe|explain|translate|summari[sz]e) (?:my|the|this) screen\b"
+    r"(?! ?(?:shot|saver|protector|time|size|brightness|resolution))"
+    r"|\b(?:ايه|شايف|شايفه|شوف|بص|بصلي|اقرا|اقرالي|اشرح|اشرحلي|ترجم|ترجملي|لخص|لخصلي|حل|مكتوب|قولي|ظاهر|ساعدني)\b"
+    r".*(?:\b(?:ال|عال|لل)?شاشه\b|\bشاشتي\b|\bاللي قدامي\b)")
+_NOT_LOOK = re.compile(r"\b(?:phone|mobile|tv|television|موبايل|الموبايل|موبايلي|تليفون|التليفون|تلفزيون|التلفزيون)\b")
+_MAY_LOOK = re.compile(r"\b(?:screen|this|that|these|here|see|look|(?:ال|عال|لل)?شاشه|شاشتي|قدامي|ده|دي|دول|هنا|شايف|شوف|بص)\b")
+
+
+def wants_look(text: str) -> bool:
+    """The message is clearly about the owner's screen."""
+    said = _plain(text)
+    return bool(_LOOK.search(said)) and not _NOT_LOOK.search(said) and not _WANTS_ACTION.match(said)
+
+
+def may_look(text: str) -> bool:
+    """The message may be about the screen ("what does this error mean?"), so the AI is allowed to look."""
+    return bool(_MAY_LOOK.search(_plain(text)))
+
+
 def answer(tool: str, args: dict, result: str, arabic: bool) -> str:
     """What to say after a simple order."""
     if result.startswith("Error"):

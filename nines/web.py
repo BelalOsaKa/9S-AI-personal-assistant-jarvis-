@@ -78,6 +78,11 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
     async def status(request: Request):
         return {"name": "9S", "providers": request.app.state.agent.router.available()}
 
+    @app.get("/api/activity", dependencies=[Depends(check_auth)])
+    async def activity(request: Request):
+        """What 9S is doing at this moment, for the avatar. Only the tool's name."""
+        return {"tool": request.app.state.agent.tools.doing}
+
     @app.get("/api/history", dependencies=[Depends(check_auth)])
     async def history(request: Request):
         return request.app.state.agent.memory.history(CONVERSATION, 60)

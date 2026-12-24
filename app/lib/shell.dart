@@ -46,5 +46,9 @@ class Shell {
     }
   }
 
+  /// Leaves 9S's own windows out of pictures of the screen, so 9S sees what is behind them.
+  Future<void> leaveOutOfPictures(bool on) => _call('leaveOutOfPictures', on);
+
+  Future<void> showWindow() => _call('showWindow');
   Future<void> exit() => _call('exit');
 }
