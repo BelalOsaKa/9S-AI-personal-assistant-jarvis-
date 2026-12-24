@@ -10,6 +10,7 @@ import logging
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -28,6 +29,15 @@ LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     spoken: bool = False
+
+
+def from_this_computer(request: Request) -> bool:
+    """False if a website in the owner's browser is behind the request. Such a site can point its own name at this
+    computer, but the browser still says which name it used."""
+    names = [urlsplit(f"//{request.headers.get('host', '')}").hostname]
+    if origin := request.headers.get("origin"):
+        names.append(urlsplit(origin).hostname)
+    return all(name in LOCAL_HOSTS for name in names)
 
 
 def create_app(settings: Settings | None = None, agent: Agent | None = None,
@@ -61,6 +71,8 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
         elif ((request.client.host if request.client else "") not in LOCAL_HOSTS
               or "x-forwarded-for" in request.headers):  # behind a proxy, "local" means nothing
             raise HTTPException(403, "Set WEB_TOKEN in .env to use 9S from other devices.")
+        elif not from_this_computer(request):
+            raise HTTPException(403, "Another website can't talk to 9S.")
 
     @app.get("/api/status", dependencies=[Depends(check_auth)])
     async def status(request: Request):

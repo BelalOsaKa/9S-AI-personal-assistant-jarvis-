@@ -87,12 +87,12 @@ def test_silence_failure_and_missing_key():
 
 def test_speech_endpoint(tmp_path):
     agent = make_agent(tmp_path, lambda r: httpx.Response(200, json={"text": "Hey 9S, hello"}))
-    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False),
+    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False), base_url="http://localhost",
                     client=("127.0.0.1", 5000)) as client:
         assert client.post("/api/speech", content=WAV).json() == {"text": "hello", "named": True}
         assert client.post("/api/speech", content=b"hello").status_code == 400
         assert client.post("/api/speech", content=WAV + b"\0" * speech.MAX_BYTES).status_code == 413
-    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False),
+    with TestClient(create_app(agent.settings, agent=agent, start_telegram=False), base_url="http://localhost",
                     client=("10.0.0.9", 5000)) as client:
         assert client.post("/api/speech", content=WAV).status_code == 403
 

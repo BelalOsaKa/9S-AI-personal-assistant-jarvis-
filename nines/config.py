@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -49,6 +50,7 @@ class Settings:
     gmail_address: str = ""
     gmail_password: str = ""
     briefing_time: str = ""
+    computer_control: bool = False
 
 
 def load_settings() -> Settings:
@@ -91,5 +93,6 @@ def load_settings() -> Settings:
         gmail_address=_env("GMAIL_ADDRESS"),
         gmail_password=_env("GMAIL_APP_PASSWORD"),
         briefing_time=_env("BRIEFING_TIME", "08:00"),
+        computer_control=sys.platform == "win32" and _env("COMPUTER_CONTROL", "1").lower() in ("1", "true", "yes"),
         docs_semantic=_env("DOCS_SEMANTIC", "1").lower() in ("1", "true", "yes"),
     )

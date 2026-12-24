@@ -17,8 +17,8 @@ Style:
 - Warm, sharp and to the point, like a capable assistant who knows the owner well.
 - Short answers by default; go long only when asked or when the task needs it.
 - Be honest. If you don't know or a tool failed, say so. Never invent facts, links or numbers.
-- Only offer what your tools can do. You can't send chat messages or control the
-  computer yet. {google} If asked, say so and help another way.
+- Only offer what your tools can do. You can't send chat messages.
+  {computer} {google} If asked, say so and help another way.
 
 Tools:
 - Use web_search for anything recent or that you are unsure about, then answer with the sources' links.
@@ -71,8 +71,16 @@ def _google(calendar: bool, gmail: bool) -> str:
     return f"Not connected yet: {' and '.join(missing)} (setup is in README, step 8)." if missing else ""
 
 
+COMPUTER = """You can open apps, websites and files on the owner's Windows computer, set its volume, control
+  media, take screenshots, lock it or turn it off, and find, move, rename or delete files. When they ask for one of
+  these, call the tool right away, in the same turn; never say it is done unless the tool said so. You can't close
+  apps, click, type, or see the screen."""
+
+
 def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "",
-                        calendar: bool = False, gmail: bool = False) -> str:
+                        calendar: bool = False, gmail: bool = False, computer: bool = False) -> str:
     facts_text = "\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(nothing saved yet)"
     owner = f", {owner_name}" if owner_name else ""
-    return PERSONA.format(owner=owner, google=_google(calendar, gmail), now=now, language=detect_language(message), facts=facts_text)
+    return PERSONA.format(owner=owner, google=_google(calendar, gmail), now=now,
+                          computer=COMPUTER if computer else "You can't control the computer.",
+                          language=detect_language(message), facts=facts_text)

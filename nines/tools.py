@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from bs4 import BeautifulSoup
 
+from .computer import KINDS, MEDIA_KEYS, Computer, ComputerError
 from .documents import Documents
 from .google import Calendar, Gmail, GoogleError, add_event_link
 from .memory import Memory
@@ -79,11 +80,13 @@ def read_news(feed: bytes, count: int) -> list[dict]:
 class Toolbox:
     def __init__(self, memory: Memory, timezone: str = "UTC",
                  client: httpx.AsyncClient | None = None, documents: Documents | None = None,
-                 calendar: Calendar | None = None, gmail: Gmail | None = None):
+                 calendar: Calendar | None = None, gmail: Gmail | None = None,
+                 computer: Computer | None = None):
         self.memory = memory
         self.documents = documents
         self.calendar = calendar
         self.gmail = gmail
+        self.computer = computer
         self.timezone = timezone
         self.tz = time_zone(timezone)
         self.client = client or httpx.AsyncClient(
@@ -115,7 +118,7 @@ class Toolbox:
         if tool.confirm and (tool.confirm_always or turn.read_outside):
             try:
                 description = tool.confirm(**args)
-            except GoogleError as exc:
+            except (GoogleError, ComputerError) as exc:
                 return f"Error: {exc}"
             except (TypeError, ValueError) as exc:
                 return f"Error: wrong arguments for {name}: {exc}"
@@ -139,7 +142,7 @@ class Toolbox:
     async def _call(self, tool: Tool, name: str, args: dict, status: str) -> str:
         try:
             result = await tool.fn(**args)
-        except GoogleError as exc:
+        except (GoogleError, ComputerError) as exc:
             result = f"Error: {exc}"
         except TypeError as exc:
             result = f"Error: wrong arguments for {name}: {exc}"
@@ -221,6 +224,8 @@ class Toolbox:
                  "body": {"type": "string"},
                  "reply_to_id": {"type": "string", "description": "To reply: the id from check_email"}},
                 ["subject", "body"]), self.send_email, confirm=self._confirm_email)
+        if self.computer:
+            self._register_computer()
         if self.documents is None:
             return
         self.register(_schema(
@@ -310,6 +315,92 @@ class Toolbox:
         if len(text) > MAX_PAGE_CHARS:
             text = text[:MAX_PAGE_CHARS] + "\n[...cut...]"
         return f"Title: {title}\nURL: {url}\n\n{text}"
+
+    # ---- this computer ----
+    def _register_computer(self) -> None:
+        pc = self.computer
+
+        def add(name: str, description: str, properties: dict, required: list[str], fn: Callable[..., str],
+                **options) -> None:
+            async def run(**args) -> str:
+                return await asyncio.to_thread(fn, **args)
+            self.register(_schema(name, description, properties, required), run, **options)
+
+        path = {"type": "string", "description": "As find_files gives it, e.g. Downloads\\notes.pdf"}
+        add("open_app", "Open an app on the owner's computer.",
+            {"name": {"type": "string", "description": "Its full English name in the Start menu, "
+                      "e.g. 'Visual Studio Code'"}},
+            ["name"], pc.open_app, confirm=self._confirm_app, confirm_always=False)
+        self.register(_schema(
+            "open_website", "Open a page in the browser on the owner's computer. To search a site for them, open its "
+            "search page, e.g. https://www.youtube.com/results?search_query=...",
+            {"url": {"type": "string"}}, ["url"]), self.open_website,
+            confirm=self._confirm_website, confirm_always=False)
+        add("set_volume", "Change, mute or just read the computer's volume. Without arguments it only reads it.",
+            {"level": {"type": "integer", "description": "Exact volume, 0-100"},
+             "change": {"type": "integer", "description": "Louder or quieter than now, e.g. -20"},
+             "mute": {"type": "boolean"}}, [], pc.volume)
+        add("control_media", "Pause, continue or skip the music or video that is playing on the computer.",
+            {"action": {"type": "string", "enum": list(MEDIA_KEYS)}}, ["action"], pc.media)
+        add("take_screenshot", "Save a picture of the screen in the owner's Pictures folder.", {}, [], pc.screenshot)
+        add("computer_power", "Lock, sleep, restart or shut down the computer.",
+            {"action": {"type": "string", "enum": ["lock", "sleep", "restart", "shutdown"]}}, ["action"],
+            pc.power, confirm=self._confirm_power)
+        add("find_files", "Find files and folders on the owner's computer by name, newest first. Without a query it "
+            "lists the newest ones, e.g. the last download. If nothing is found, try again with the name translated "
+            "(Arabic to English or back). To look inside documents, use search_documents.",
+            {"query": {"type": "string", "description": "Words from the name"},
+             "folder": {"type": "string", "description": f"Only in here: {', '.join(pc.folders)}, or a folder inside"},
+             "kind": {"type": "string", "enum": list(KINDS)}}, [], pc.find_files, outside=True)
+        add("open_file", "Open a document, picture, song, video or folder on the owner's computer.",
+            {"path": path}, ["path"], pc.open_file)
+        add("create_folder", "Make a new folder.", {"path": path}, ["path"], pc.create_folder)
+        add("move_file", "Move or rename a file or folder.",
+            {"path": path, "to_folder": {"type": "string", "description": "Empty to only rename"},
+             "new_name": {"type": "string", "description": "Empty to keep the name"}}, ["path"],
+            pc.move_file, confirm=self._confirm_move)
+        add("delete_file", "Move a file or folder to the Recycle Bin.", {"path": path}, ["path"],
+            pc.delete_file, confirm=self._confirm_delete)
+
+    def _say(self, arabic: str, english: str) -> str:
+        return arabic if self.turn.arabic else english
+
+    def _confirm_app(self, name: str) -> str:
+        return self._say(f"فتح برنامج «{name}»", f"Open the app “{name}”")
+
+    def _confirm_website(self, url: str) -> str:
+        """After reading outside text, a link could have been made up to carry the owner's data away."""
+        return "" if link_was_seen(url, self.turn.seen) else self._say(f"فتح {url}", f"Open {url}")
+
+    async def open_website(self, url: str) -> str:
+        url = str(url).strip()
+        url = url if "://" in url else f"https://{url}"
+        host = urlparse(url).hostname
+        if not host or not await asyncio.to_thread(_is_public_host, host):
+            return "Error: that isn't the address of a public website, or there is no internet."
+        return await asyncio.to_thread(self.computer.open_link, url)
+
+    def _confirm_power(self, action: str) -> str:
+        if action not in ("sleep", "restart", "shutdown"):  # locking is harmless
+            return ""
+        arabic = {"sleep": "إدخال الجهاز في وضع السكون", "restart": "إعادة تشغيل الجهاز",
+                  "shutdown": "قفل الجهاز خالص"}
+        english = {"sleep": "Put the computer to sleep", "restart": "Restart the computer",
+                   "shutdown": "Shut down the computer"}
+        return self._say(arabic[action], english[action])
+
+    def _confirm_move(self, path: str, to_folder: str = "", new_name: str = "") -> str:
+        source, target = (self.computer.short(p) for p in self.computer.plan_move(path, to_folder, new_name))
+        return self._say(f"نقل «{source}» إلى «{target}»", f"Move “{source}” to “{target}”")
+
+    def _confirm_delete(self, path: str) -> str:
+        full = self.computer.plan_delete(path)
+        name = self.computer.short(full)
+        if full.is_dir():
+            count = sum(1 for p in full.rglob("*") if p.is_file())
+            return self._say(f"نقل الفولدر «{name}» وكل اللي جواه ({count} ملف) لسلة المهملات",
+                             f"Move the folder “{name}” and everything in it ({count} files) to the Recycle Bin")
+        return self._say(f"نقل «{name}» لسلة المهملات", f"Move “{name}” to the Recycle Bin")
 
     async def remember(self, fact: str) -> str:
         fact_id = self.memory.add_fact(fact)

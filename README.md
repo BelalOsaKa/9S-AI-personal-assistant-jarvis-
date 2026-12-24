@@ -4,7 +4,7 @@
 searches the internet, remembers what you tell it, and is free to run.
 
 **So far:** the brain, memory, web search, your documents, reminders, Google Calendar, Gmail, a safety layer,
-a Windows app, a web page and a Telegram bot.
+control of your Windows computer, a Windows app, a web page and a Telegram bot.
 
 ## How it works
 
@@ -25,6 +25,8 @@ a Windows app, a web page and a Telegram bot.
 | `nines/agent.py` | The thinking loop: builds context, asks the AI, runs tools, answers. Commands like `/fast`. |
 | `nines/memory.py` | Long-term memory in `data/9s.db`. Arabic search ignores diacritics. |
 | `nines/tools.py` | Tools 9S can use: `web_search`, `read_webpage`, `remember`, `forget`, `search_memory`, `get_datetime`, reminders and documents. |
+| `nines/computer.py` | Apps, websites, volume, media, screenshots, power and files on Windows. It can't run commands. |
+| `nines/orders.py` | Simple orders like "volume down", understood without an AI. |
 | `nines/safety.py` | Hides secrets from the AI, asks you before risky actions, keeps the action log. |
 | `nines/google.py` | Reads Google Calendar and Gmail, and sends email after your yes. |
 | `nines/briefing.py` | The morning briefing. |
@@ -233,6 +235,27 @@ To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name
   woman's voice.
 - Spoken questions go to the quickest AI model. Start a typed message with `/smart` for a more careful answer.
 
+## Controlling the computer
+
+Say or type it, in Arabic or English:
+
+| You want | For example |
+|---|---|
+| Apps and websites | "open Spotify", "افتح يوتيوب ودور على شرح الفيزياء" |
+| Sound and media | "وطي الصوت", "volume 40", "pause the music", "next song" |
+| Screen and power | "take a screenshot", "اقفل الشاشة", "shut down the laptop" |
+| Files | "find my physics report and open it", "what is my last download?", "move it to the desktop" |
+
+- **It asks first** before it moves, renames or deletes anything, and before sleep, restart or shutdown. Deleted files go
+  to the Recycle Bin, and nothing is ever overwritten.
+- **It can't run commands.** It opens apps from the Start menu only. Programs and scripts among your files are shown in
+  their folder, not started.
+- **It only sees** Desktop, Documents, Downloads, Pictures, Music, Videos and your `DOCS_DIRS`, without hidden files and
+  9S itself. When you ask about files, their names (not their contents) go to the AI. Screenshots stay on the computer.
+- Simple orders work without the AI, so they are instant. For the rest, 9S tells you if nothing was really done.
+- It can't close apps, click or type yet. To turn all of this off, set `COMPUTER_CONTROL=0` in `.env`.
+- These orders also work from Telegram, for you only.
+
 ## Roadmap
 
 ![9S roadmap](docs/roadmap.png)
@@ -245,8 +268,8 @@ To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name
 
 **Finish the desktop first:**
 
-- [ ] **Phase 5: voice.** Say "9S" and talk in Arabic or English, and it answers out loud
-- [ ] **Phase 6: computer control.** Open apps and websites, find and manage files, volume, media, screenshots.
+- [x] **Phase 5: voice.** Say "9S" and talk in Arabic or English, and it answers out loud
+- [x] **Phase 6: computer control.** Open apps and websites, find and manage files, volume, media, screenshots.
   Risky actions wait for your yes
 - [ ] **Phase 7: always at hand.** A shortcut that opens a small 9S over any window, and questions about what is on
   the screen

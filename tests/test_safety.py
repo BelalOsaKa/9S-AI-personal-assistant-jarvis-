@@ -20,9 +20,9 @@ from nines.web import create_app
 CAIRO = ZoneInfo("Africa/Cairo")
 
 
-def call(name, **args):
+def call(tool, /, **args):
     return completion("", [{"id": "c1", "type": "function",
-                            "function": {"name": name, "arguments": json.dumps(args)}}])
+                            "function": {"name": tool, "arguments": json.dumps(args)}}])
 
 
 def scripted(tmp_path, replies, **kw):

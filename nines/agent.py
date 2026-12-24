@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import briefing
+from .computer import Computer
 from .config import Settings, load_settings
 from .documents import create_documents
 from .google import Calendar, Gmail
 from .llm import AllFailed, LLMError, Router
 from .memory import Memory
+from .orders import ACTIONS, answer as order_answer, simple_order, wants_action
 from .persona import build_system_prompt, detect_language, names_a_language
 from .safety import APPROVAL_SECONDS, Pending, Redactor, Turn, promises_reminder, yes_or_no
 from .speech import Speech
@@ -31,6 +34,10 @@ CHECK_REMINDER = (
     "(Automatic check, not written by the owner: your answer promises a reminder, but you did not call "
     "set_reminder, so nothing will happen. Call set_reminder now. If the time is missing, ask for it. If the "
     "reminder already existed, call list_reminders to be sure. Don't mention this check.)")
+CHECK_ACTION = (
+    "(Automatic check, not written by the owner: you did not call any tool that does something on the computer, so "
+    "nothing has happened. If the owner asked for something on the computer, call the right tool now. If you can't do "
+    "it or something is unclear, say that. Don't claim it is done, and don't mention this check.)")
 SPOKEN = ("\n\n(This was spoken, and your answer will be read aloud: answer in one to three short sentences, "
           "without lists, links or symbols, unless I ask for more. If it is about the last, latest or current "
           "anything, or a result, price or the weather, call web_search first: what you remember is old.)")
@@ -78,11 +85,14 @@ class Agent:
             memory, settings.timezone, documents=create_documents(settings),
             calendar=Calendar(settings.calendar_urls, tz) if settings.calendar_urls else None,
             gmail=Gmail(settings.gmail_address, settings.gmail_password, tz, settings.owner_name)
-            if settings.gmail_address and settings.gmail_password else None)
+            if settings.gmail_address and settings.gmail_password else None,
+            computer=Computer(more=settings.docs_dirs) if settings.computer_control else None)
         return cls(settings, router, memory, tools)
 
     def start_background(self) -> None:
         """Start the work 9S does by itself: reminders and reading new documents."""
+        if self.tools.computer:  # so the first "open ..." is quick
+            self._apps_task = asyncio.create_task(asyncio.to_thread(self.tools.computer.load_apps))
         self._reminder_task = asyncio.create_task(self._watch_reminders())
         self._briefing_task = asyncio.create_task(self._watch_briefing())
         self.start_indexing()
@@ -251,9 +261,14 @@ class Agent:
         turn = self.tools.turn = Turn(
             channel=channel, arabic=detect_language(text) == "Arabic",
             seen="\n".join([*(m["content"] for m in history if m["role"] == "user"), text]))
+        order = await asyncio.to_thread(simple_order, text, self.tools.computer) if self.tools.computer else None
+        if order:
+            result = await self.tools.run(*order)
+            return self._keep(text, order_answer(*order, result, turn.arabic), turn, channel, hid_secret, "", [order[0]])
+
         now = await self.tools.get_datetime()
         system = build_system_prompt(now, self.memory.facts(), self.settings.owner_name, text,
-                                     bool(self.tools.calendar), bool(self.tools.gmail)) + note
+                                     bool(self.tools.calendar), bool(self.tools.gmail), bool(self.tools.computer)) + note
         # After a switch between Arabic and English, small models keep using the old language
         # unless told right next to the message.
         language = detect_language(text)
@@ -271,7 +286,13 @@ class Agent:
 
         provider = ""
         answer = ""
-        checked = False
+        checked = checked_action = False
+
+        def nothing_done(answer: str) -> bool:
+            """An order for the computer, answered as if it was done, without any tool that does it."""
+            return (self.tools.computer is not None and wants_action(text) and not ACTIONS & set(used)
+                    and not re.search(r"[?؟]", answer))
+
         try:
             for step in range(MAX_STEPS):
                 # On the last step, take tools away so the AI must answer.
@@ -284,6 +305,11 @@ class Agent:
                         log.warning("the AI promised a reminder without setting one, asking again")
                         checked = True
                         messages += [reply.as_message(), {"role": "user", "content": CHECK_REMINDER}]
+                        continue
+                    if nothing_done(answer) and not checked_action and tools:
+                        log.warning("the AI did nothing for an order, asking again")
+                        checked_action = True
+                        messages += [reply.as_message(), {"role": "user", "content": CHECK_ACTION}]
                         continue
                     break
                 messages.append(reply.as_message())
@@ -305,11 +331,22 @@ class Agent:
                 problem = ("⚠️ مش قادر أوصل للذكاء الاصطناعي دلوقتي. جرّب تاني بعد شوية." if turn.arabic else
                            "⚠️ I couldn't reach any AI provider right now. Please try again soon.")
                 problem += "" if spoken else f"\n{reason}"  # nobody wants to hear error codes
+            if ACTIONS & set(used) and not turn.pending:  # it was done before the AI stopped answering
+                problem = "نفذت اللي طلبته، بس الذكاء الاصطناعي وقف قبل ما يرد." if turn.arabic else \
+                    "I did what I could on the computer, but the AI stopped before it could answer."
             return Answer(self._finish(problem, turn, hid_secret), tools_used=used)
 
         if empty_promise(answer):
             turn.receipts.append("⚠️ ما اتسجلش أي تذكير. اطلبه تاني واكتب الوقت بوضوح." if turn.arabic else
                                  "⚠️ No reminder was set. Please ask again with a clear time.")
+        if nothing_done(answer):
+            turn.receipts.append("⚠️ ما اتعملش أي حاجة على الجهاز." if turn.arabic else
+                                 "⚠️ Nothing was done on the computer.")
+        return self._keep(text, answer, turn, channel, hid_secret, provider, used)
+
+    def _keep(self, text: str, answer: str, turn: Turn, channel: str, hid_secret: bool, provider: str,
+              used: list[str]) -> Answer:
+        """Finish an answer, remember what waits for a yes, and save both messages."""
         if turn.pending:
             self._pending, self._pending_channel = turn.pending, channel
             self._pending_until = time.monotonic() + APPROVAL_SECONDS

@@ -281,7 +281,7 @@ def test_web_requires_token(tmp_path):
 def test_web_without_token_refuses_proxied_requests(tmp_path):
     agent = make_agent(tmp_path, lambda r: completion("hi"))
     app = create_app(agent.settings, agent=agent, start_telegram=False)
-    with TestClient(app, client=("127.0.0.1", 5000)) as client:
+    with TestClient(app, client=("127.0.0.1", 5000), base_url="http://localhost") as client:
         assert client.get("/api/status").status_code == 200
         assert client.get("/api/status", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 403
 
@@ -291,7 +291,7 @@ def test_apps_share_chat_reminders_and_facts(tmp_path):
     agent.reminders.add("call mum", "2030-01-01 10:00")
     agent.memory.add_fact("Likes tea")
     app = create_app(agent.settings, agent=agent, start_telegram=False)
-    with TestClient(app, client=("127.0.0.1", 5000)) as client:
+    with TestClient(app, client=("127.0.0.1", 5000), base_url="http://localhost") as client:
         assert client.post("/api/chat", json={"message": "hello"}).json()["saved"] is True
         assert client.post("/api/chat", json={"message": "/facts"}).json()["saved"] is False
         got = client.get("/api/sync").json()
