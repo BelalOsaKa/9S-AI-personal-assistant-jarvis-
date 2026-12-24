@@ -182,9 +182,27 @@ class NinesApi {
   }
 
   /// The words in a WAV recording, empty if nobody spoke, and whether 9S was called by name.
-  Future<({String text, bool named})> hear(Uint8List sound) async {
-    final data = await _send('POST', '/api/speech', sound: sound, timeout: const Duration(seconds: 50));
+  /// [voice] is the natural voice that will read the answer, if any.
+  Future<({String text, bool named})> hear(Uint8List sound, {String voice = ''}) async {
+    final data = await _send('POST', '/api/speech', query: {'voice': voice}, sound: sound, timeout: const Duration(seconds: 50));
     return (text: data['text'] as String, named: data['named'] as bool);
+  }
+
+  /// [text] read by a natural voice, while it is being made: 24 kHz, 16 bit, mono.
+  Future<Stream<List<int>>> voice(String text, String voice) {
+    Future<Stream<List<int>>> run() async {
+      final request = await _http.openUrl('POST', base.replace(path: '/api/voice'));
+      request.followRedirects = false;
+      if (password.isNotEmpty) request.headers.set('Authorization', 'Bearer $password');
+      request.headers.contentType = ContentType('application', 'json', charset: 'utf-8');
+      request.add(utf8.encode(jsonEncode({'text': text, 'voice': voice})));
+      final response = await request.close();
+      if (response.statusCode == 200) return response;
+      unawaited(response.drain<void>().catchError((_) {}));
+      throw ApiException(response.statusCode, 'No natural voice right now.');
+    }
+
+    return run().timeout(const Duration(seconds: 7));
   }
 
   Future<List<Reminder>> reminders() async => [

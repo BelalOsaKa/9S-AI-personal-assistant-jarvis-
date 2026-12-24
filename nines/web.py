@@ -13,13 +13,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .agent import CONVERSATION, Agent
 from .config import Settings, load_settings
 from .speech import MAX_BYTES, SpeechError
+from .voice import VoiceError
 
 log = logging.getLogger("nines.web")
 STATIC = Path(__file__).parent / "static"
@@ -29,6 +30,11 @@ LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     spoken: bool = False
+
+
+class VoiceIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1500)
+    voice: str = Field(default="", max_length=30)
 
 
 def from_this_computer(request: Request) -> bool:
@@ -105,8 +111,8 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
 
     # ---- for the apps ----
     @app.post("/api/speech", dependencies=[Depends(check_auth)])
-    async def speech(request: Request):
-        """A WAV recording in, the words out."""
+    async def speech(request: Request, voice: str = ""):
+        """A WAV recording in, the words out. |voice| will read the answer."""
         sound = bytearray()
         async for part in request.stream():
             sound += part
@@ -116,9 +122,20 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
             raise HTTPException(400, "That isn't a WAV recording.")
         try:
             text, named = await request.app.state.agent.speech.transcribe(bytes(sound))
+            if text and voice:
+                request.app.state.agent.voice.warm(voice)
             return {"text": text, "named": named}
         except SpeechError as exc:
             raise HTTPException(502, str(exc)) from exc
+
+    @app.post("/api/voice", dependencies=[Depends(check_auth)])
+    async def voice(request: Request, body: VoiceIn):
+        """Words in, sound out while it is being made: 24 kHz, 16 bit, one channel, without a header."""
+        try:
+            sound = await request.app.state.agent.voice.say(body.text, body.voice)
+        except VoiceError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return StreamingResponse(sound, media_type="application/octet-stream")
 
     @app.get("/api/sync", dependencies=[Depends(check_auth)])
     async def sync(request: Request, after: int = 0):

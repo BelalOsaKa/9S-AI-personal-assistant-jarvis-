@@ -349,7 +349,7 @@ class Toolbox:
                 return await asyncio.to_thread(fn, **args)
             self.register(_schema(name, description, properties, required), run, **options)
 
-        path = {"type": "string", "description": "As find_files gives it, e.g. Downloads\\notes.pdf"}
+        path = {"type": "string", "description": "As find_files gives it, e.g. Downloads\\notes.pdf or D:\\Uni\\notes.pdf"}
         add("open_app", "Open an app on the owner's computer.",
             {"name": {"type": "string", "description": "Its full English name in the Start menu, "
                       "e.g. 'Visual Studio Code'"}},
@@ -371,10 +371,16 @@ class Toolbox:
             pc.power, confirm=self._confirm_power)
         add("find_files", "Find files and folders on the owner's computer by name, newest first. Without a query it "
             "lists the newest ones, e.g. the last download. If nothing is found, try again with the name translated "
-            "(Arabic to English or back). To look inside documents, use search_documents.",
+            "(Arabic to English or back). It looks on all drives.",
             {"query": {"type": "string", "description": "Words from the name"},
-             "folder": {"type": "string", "description": f"Only in here: {', '.join(pc.folders)}, or a folder inside"},
+             "folder": {"type": "string", "description": f"Only in here: {', '.join(pc.folders)}, or any "
+                        "folder, e.g. D:\\Uni"},
              "kind": {"type": "string", "enum": list(KINDS)}}, [], pc.find_files, outside=True)
+        add("list_folder", "Show what is directly in one folder, or, without a path, the drives and their free space.",
+            {"path": {"type": "string", "description": "e.g. D:\\ or Downloads\\Uni"}}, [], pc.list_folder, outside=True)
+        add("read_file", "Read the text of a file anywhere on the owner's computer, to answer about it or summarize it.",
+            {"path": path, "part": {"type": "integer", "description": "For long files, default 1"}}, ["path"],
+            pc.read_file, outside=True)
         add("open_file", "Open a document, picture, song, video or folder on the owner's computer.",
             {"path": path}, ["path"], pc.open_file)
         add("create_folder", "Make a new folder.", {"path": path}, ["path"], pc.create_folder)

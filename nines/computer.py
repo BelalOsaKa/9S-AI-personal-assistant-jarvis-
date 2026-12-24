@@ -1,7 +1,8 @@
 """Controls this Windows computer: apps, websites, volume, media, screenshots and files.
 
 There is no way to run commands from here. Every action is one of a few fixed ones, apps come only from the
-Start menu, and files only from the owner's own folders. What needs a "yes" is decided in tools.py.
+Start menu. Files can be on any drive, but Windows, installed programs and 9S itself are only looked at, never
+changed. What needs a "yes" is decided in tools.py.
 """
 
 from __future__ import annotations
@@ -18,13 +19,16 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import deque
 from ctypes import wintypes
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from .config import ROOT
 from .memory import normalize
+from .readers import SUPPORTED, read_file
 
 # Files that can only be looked at or played. Anything else (programs, scripts, shortcuts, web pages,
 # Office files with macros) could run something, so it is only shown in its folder.
@@ -40,6 +44,15 @@ KINDS = {
 }
 SKIP_FOLDERS = {"node_modules", "__pycache__", "appdata", "venv", "$recycle.bin", "system volume information"}
 SEARCH_SECONDS = 6.0  # looking through folders stops then
+NAMES_SECONDS = 30 * 60  # how long the list of all names is good for
+# At the top of a drive: Windows and the installed programs. Changing them breaks things.
+SYSTEM = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information",
+          "recovery", "boot", "efi", "documents and settings", "$windows.~bt", "$windows.~ws", "$winreagent", "msocache"}
+STARTUP = "\\start menu\\programs\\startup"  # Windows runs whatever is in there
+READABLE = SUPPORTED | set(".csv .tsv .log .json .xml .yaml .yml .ini .srt .tex .py .js .ts .java .c .h .cpp .cs .dart "
+                           ".html .css .sql .m .r .ipynb".split())
+READ_BYTES = 50_000_000
+READ_CHARS = 12_000  # in one part
 HIDDEN = 0x2 | 0x4  # the Windows marks for hidden and system files
 POWER_DELAY = 10.0  # so the answer is heard before the computer goes off
 MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2}
@@ -61,8 +74,7 @@ class App:
 
 
 def _words(text: str) -> list[str]:
-    text = normalize(text).lower().translate(str.maketrans("أإآىة", "ااايه"))
-    return re.findall(r"[^\W_]+", re.sub(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", " ", text))
+    return re.findall(r"[^\W_]+", re.sub(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", " ", _simple(text)))
 
 
 def match_apps(query: str, apps: list[App]) -> list[App]:
@@ -88,9 +100,27 @@ def match_apps(query: str, apps: list[App]) -> list[App]:
     return [app for s, app in scores if s == best]
 
 
+def _simple(text: str) -> str:
+    return normalize(text).lower().translate(str.maketrans("أإآىة", "ااايه"))
+
+
+@contextmanager
+def _permission():
+    try:
+        yield
+    except PermissionError as exc:
+        raise ComputerError("Windows didn't allow it. The file may be open in an app, or need an administrator.") from exc
+
+
 class Computer:
     def __init__(self, folders: dict[str, Path] | None = None, more: list[Path] | None = None,
-                 project: Path = ROOT):
+                 project: Path = ROOT, drives: list[Path] | None = None):
+        """|drives|: which ones may be used besides the owner's folders. None means all that are there."""
+        self._drives = drives
+        self.home = Path.home().resolve()
+        self._names: list[tuple[str, str, str]] = []  # folder, its names, the same made simple for searching
+        self._names_at = 0.0
+        self._naming = threading.Lock()
         found = folders if folders is not None else known_folders()
         self.folders = {name: p.resolve() for name, p in found.items() if p.is_dir()}
         for extra in more or []:
@@ -247,19 +277,44 @@ class Computer:
 
     # ---------- files ----------
 
+    @property
+    def drives(self) -> list[Path]:
+        """Asked every time, because a USB stick can come and go."""
+        return local_drives() if self._drives is None else [Path(d) for d in self._drives]
+
     def short(self, path: Path) -> str:
         """Downloads\\notes.pdf instead of the whole path, which has the owner's name in it."""
         for name, folder in self.folders.items():
             if path == folder or path.is_relative_to(folder):
                 return str(Path(name) / path.relative_to(folder))
-        return path.name
+        if path.is_relative_to(self.home):
+            return str(Path("Home") / path.relative_to(self.home))
+        return str(path) if any(path.is_relative_to(d) for d in self.drives) else path.name
 
-    def resolve(self, path: str, exists: bool = True) -> Path:
-        """Turn what the AI wrote into a real path, and refuse anything outside the owner's folders."""
+    def resolve(self, path: str, exists: bool = True, change: bool = True) -> Path:
+        """Turn what the AI wrote into a real path, and refuse what is off limits: more, if it is to |change|."""
         text = str(path or "").strip().strip('"')
+        if re.match(r"[\\/]{2}", text):  # even looking there would sign in to another computer
+            raise ComputerError("only files on this computer can be used.")
         first, *rest = [p for p in re.split(r"[\\/]+", text) if p] or [""]
         base = next((p for name, p in self.folders.items() if name.lower() == first.lower()), None)
-        full = (base.joinpath(*rest) if base else Path(text)).resolve()  # also follows links and ".."
+        drives = self.drives
+        if not base and drives and first.lower() == "home":
+            base = self.home
+        if not base and re.fullmatch(r"[A-Za-z]:", first):
+            base = Path(first + "\\")
+        if not base:
+            raise ComputerError(f"'{text}' isn't a whole path. Use find_files to get it.")
+        full = base.joinpath(*rest).resolve()  # also follows links and ".."
+        drive = next((d for d in drives if full.is_relative_to(d)), None)
+        if drive:
+            if any(":" in part for part in full.relative_to(drive).parts):
+                raise ComputerError("that isn't a normal file name.")
+            if change:
+                self._check_change(full, drive)
+            if exists and not full.exists():
+                raise ComputerError(f"'{self.short(full)}' doesn't exist. Use find_files to get the path.")
+            return full
         home = next((p for p in self.folders.values() if full == p or full.is_relative_to(p)), None)
         if not home:
             raise ComputerError(f"only files inside {', '.join(self.folders)} can be used. "
@@ -273,6 +328,19 @@ class Computer:
             raise ComputerError(f"'{self.short(full)}' doesn't exist. Use find_files to get the path.")
         return full
 
+    def _check_change(self, full: Path, drive: Path) -> None:
+        if self._is_project(full):
+            raise ComputerError("that is part of 9S itself, so it can be opened but not changed.")
+        top = next(iter(full.relative_to(drive).parts), "").lower()
+        try:
+            marks = full.stat().st_file_attributes
+        except OSError:
+            marks = 0
+        if top in SYSTEM or full != drive and marks & 0x4:
+            raise ComputerError("Windows or an installed program needs that, so it can be opened but not changed.")
+        if STARTUP in str(full).lower():
+            raise ComputerError("Windows starts everything in that folder by itself, so the owner has to do that.")
+
     def _is_project(self, path: Path) -> bool:
         return (path == self.project or path.is_relative_to(self.project)) and \
             not path.is_relative_to(self.project / "documents")
@@ -280,12 +348,29 @@ class Computer:
     def find_files(self, query: str = "", folder: str = "", kind: str = "") -> str:
         wanted = _words(query)
         endings = KINDS.get(kind)
-        start = [self.resolve(folder)] if folder else list(self.folders.values())
         end = time.monotonic() + SEARCH_SECONDS
         found: dict[Path, tuple[int, float, bool]] = {}
-        waiting = start[::-1]
+        waiting = deque([self.resolve(folder, change=False)] if folder else self.folders.values())
+        note = ""
+        # The newest files are the ones in the owner's folders. By name, look everywhere.
+        everywhere = bool(wanted and not folder and self.drives)
+        if everywhere and self._names:
+            age = time.monotonic() - self._names_at
+            found.update(self._search_names(wanted, endings))
+            if age > NAMES_SECONDS or not found and age > 60:
+                self.learn_names()
+                note = f"\n(The other folders were last looked through {age / 60:.0f} minutes ago. A new look has started: "\
+                       "if it isn't here, try again in a minute.)"
+        elif everywhere:
+            self.learn_names()
+            waiting.extend([self.home, *self.drives])
+        seen: set[Path] = set()
         while waiting and time.monotonic() < end:
-            here = waiting.pop()
+            here = waiting.popleft()
+            if here in seen:
+                continue
+            seen.add(here)
+            top = not folder and here in self.drives
             try:
                 entries = list(os.scandir(here))
             except OSError:
@@ -298,10 +383,12 @@ class Computer:
                     continue
                 path = Path(entry.path)
                 if (entry.name.startswith((".", "~$")) or getattr(info, "st_file_attributes", 0) & HIDDEN
-                        or entry.is_symlink() or entry.name.lower() in SKIP_FOLDERS or self._is_project(path)):
+                        or entry.is_symlink() or entry.name.lower() in SKIP_FOLDERS
+                        or top and entry.name.lower() in SYSTEM
+                        or self._is_project(path) and not (folder and self._is_project(here))):
                     continue
                 if is_folder:
-                    waiting.insert(0, path)  # nearest folders first, in case time runs out
+                    waiting.append(path)  # nearest folders first, in case time runs out
                 if endings and (is_folder or path.suffix.lower() not in endings):
                     continue
                 if not wanted and is_folder and not folder:
@@ -313,16 +400,131 @@ class Computer:
         most = max((s for s, _, _ in found.values()), default=0)
         best = sorted(((p, v) for p, v in found.items() if v[0] == most), key=lambda x: -x[1][1])
         if not best:
-            return "Nothing found by that name. Try other words, or the name in the other language (Arabic/English)."
+            return ("Nothing found by that name. Try other words, or the name in the other language (Arabic/English)."
+                    + (note or ("\n(Not everything was looked through yet. Try again in a minute.)" if waiting else "")))
         lines = [f"{self.short(p)}{chr(92) if is_folder else ''}  ({datetime.fromtimestamp(changed):%Y-%m-%d %H:%M})"
                  for p, (_, changed, is_folder) in best[:15]]
-        note = f"\n(and {len(best) - 15} more)" if len(best) > 15 else ""
+        note += f"\n(and {len(best) - 15} more)" if len(best) > 15 else ""
         note += "\n(Stopped early: there are too many files. Give a folder to be sure.)" if waiting else ""
         partly = "Only part of the name matches:\n" if most < len(wanted) else ""
         return f"{partly}Newest first:\n" + "\n".join(lines) + note
 
+    def learn_names(self) -> None:
+        """Look through all drives in the background, because that takes too long while somebody waits."""
+        if self.drives and self._naming.acquire(blocking=False):
+            threading.Thread(target=self._learn_names, daemon=True).start()
+
+    def _learn_names(self) -> None:
+        try:
+            names: list[tuple[str, str, str]] = []
+            drives = self.drives
+            waiting = deque(str(d) for d in drives)
+            tops = set(waiting)
+            while waiting:
+                here = waiting.popleft()
+                inside = []
+                try:
+                    with os.scandir(here) as entries:
+                        for entry in entries:
+                            low = entry.name.lower()
+                            if (low.startswith((".", "~$")) or low in SKIP_FOLDERS or here in tops and low in SYSTEM
+                                    or entry.stat(follow_symlinks=False).st_file_attributes & (HIDDEN | 0x400)
+                                    and not self._in_cloud(entry)):
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                if self._is_project(Path(entry.path)):
+                                    continue
+                                waiting.append(entry.path)
+                            inside.append(entry.name)
+                except OSError:
+                    continue
+                if inside:
+                    text = "\n".join(inside)
+                    names.append((here, text, _simple(text)))
+                if len(names) % 200 == 0:
+                    time.sleep(0.002)  # let the rest of 9S work
+            self._names, self._names_at = names, time.monotonic()
+        finally:
+            self._naming.release()
+
+    @staticmethod
+    def _in_cloud(entry: os.DirEntry) -> bool:
+        """OneDrive marks its files like links (0x400), but they are real."""
+        info = entry.stat(follow_symlinks=False)
+        return not info.st_file_attributes & HIDDEN and info.st_reparse_tag & 0xFFFF0FFF == 0x9000001A
+
+    def _search_names(self, wanted: list[str], endings: set[str] | None) -> dict[Path, tuple[int, float, bool]]:
+        hits: dict[int, list[Path]] = {}
+        for folder, text, simple in self._names:
+            if not any(w in simple for w in wanted):
+                continue
+            for name in text.split("\n"):
+                if endings and os.path.splitext(name)[1].lower() not in endings:
+                    continue
+                words = _words(name)
+                if score := sum(any(w == x or (len(w) > 2 and w in x) for x in words) for w in wanted):
+                    hits.setdefault(score, []).append(Path(folder, name))
+        found = {}
+        for path in hits.get(max(hits, default=0), [])[:2000]:
+            try:
+                info = path.stat()
+            except OSError:  # it is gone since
+                continue
+            is_folder = path.is_dir()
+            if not (endings and is_folder):
+                found[path] = (max(hits), info.st_mtime, is_folder)
+        return found
+
+    def list_folder(self, path: str = "") -> str:
+        """What is directly in a folder, or which drives there are."""
+        if not str(path or "").strip():
+            lines = [f"{d}  {shutil.disk_usage(d).free / 1e9:.0f} GB free of {shutil.disk_usage(d).total / 1e9:.0f} GB"
+                     for d in self.drives]
+            return "\n".join([*lines, "The owner's folders: " + ", ".join(self.folders)])
+        full = self.resolve(path, change=False)
+        if not full.is_dir():
+            raise ComputerError(f"{self.short(full)} is not a folder.")
+        entries = []
+        try:
+            for entry in os.scandir(full):
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    entries.append((not entry.is_dir(), entry.name.lower(), entry.name, info))
+                except OSError:
+                    continue
+        except PermissionError as exc:
+            raise ComputerError("Windows only lets an administrator look in there.") from exc
+        entries.sort(key=lambda e: e[:2])
+        lines = []
+        for is_file, _, name, info in entries[:100]:
+            hidden = ", hidden" if info.st_file_attributes & HIDDEN else ""
+            size = f"{info.st_size / 1e6:.1f} MB, " if is_file else ""
+            lines.append(f"{name}{'' if is_file else chr(92)}  ({size}{datetime.fromtimestamp(info.st_mtime):%Y-%m-%d}{hidden})")
+        folders = sum(not e[0] for e in entries)
+        more = f"\n(and {len(entries) - 100} more: use find_files)" if len(entries) > 100 else ""
+        return f"{self.short(full)}: {folders} folders, {len(entries) - folders} files\n" + "\n".join(lines) + more
+
+    def read_file(self, path: str, part: int = 1) -> str:
+        full = self.resolve(path, change=False)
+        root = next((d for d in [*self.drives, *self.folders.values()] if full.is_relative_to(d)), full.parent)
+        inside = full.relative_to(root).parts
+        if self._is_project(full) or any(p.startswith(".") or p.lower() == "appdata" for p in inside):
+            raise ComputerError("programs keep keys and passwords there, so it can be opened but not read by you.")
+        if not full.is_file() or full.suffix.lower() not in READABLE:
+            raise ComputerError(f"only the text of these can be read: {' '.join(sorted(READABLE))}. "
+                                "Others can be opened with open_file.")
+        if full.stat().st_size > READ_BYTES:
+            raise ComputerError("it is too big to read.")
+        sections = read_file(full)
+        text = "\n\n".join(f"[{where}]\n{words}" if where else words for where, words in sections)
+        if not text:
+            return f"{self.short(full)} has no text in it. It may be a scan."
+        total = -(-len(text) // READ_CHARS)
+        part = max(1, min(int(part or 1), total))
+        return f"{self.short(full)} (part {part} of {total})\n\n{text[(part - 1) * READ_CHARS: part * READ_CHARS]}"
+
     def open_file(self, path: str) -> str:
-        full = self.resolve(path)
+        full = self.resolve(path, change=False)
         if full.is_dir() or full.suffix.lower() in SAFE_TO_OPEN:
             self._start(str(full))
             return f"Opened {self.short(full)}."
@@ -339,7 +541,8 @@ class Computer:
         self._check_name(full.name)
         if full.exists():
             raise ComputerError(f"{self.short(full)} already exists.")
-        full.mkdir(parents=True)
+        with _permission():
+            full.mkdir(parents=True)
         return f"Created {self.short(full)}."
 
     def plan_move(self, path: str, to_folder: str = "", new_name: str = "") -> tuple[Path, Path]:
@@ -364,7 +567,14 @@ class Computer:
 
     def move_file(self, path: str, to_folder: str = "", new_name: str = "") -> str:
         source, target = self.plan_move(path, to_folder, new_name)
-        shutil.move(source, target)
+        with _permission():
+            if source.drive == target.drive:
+                os.rename(source, target)  # all or nothing
+            else:
+                files = [source] if source.is_file() else [p for p in source.rglob("*") if p.is_file()]
+                if sum(p.stat().st_size for p in files) > shutil.disk_usage(target.parent).free - 500_000_000:
+                    raise ComputerError(f"there isn't enough room on {target.drive}")
+                shutil.move(source, target)
         return f"Moved to {self.short(target)}."
 
     def plan_delete(self, path: str) -> Path:
@@ -379,7 +589,7 @@ class Computer:
 
     def _movable(self, path: str) -> Path:
         full = self.resolve(path)
-        if full in self.folders.values() or any(p.is_relative_to(full) for p in self.folders.values()):
+        if full.parent == full or any(p.is_relative_to(full) for p in [*self.folders.values(), self.home]):
             raise ComputerError("that is one of the main folders, so it stays where it is.")
         if self.project.is_relative_to(full):
             raise ComputerError("9S itself is inside that folder, so it stays where it is.")
@@ -420,6 +630,14 @@ def known_folders() -> dict[str, Path]:
             out[name] = Path(text.value)
         ctypes.windll.ole32.CoTaskMemFree(text)
     return out
+
+
+def local_drives() -> list[Path]:
+    """C:\\, D:\\ and so on: disks and USB sticks, not network drives."""
+    kernel = ctypes.windll.kernel32
+    there = kernel.GetLogicalDrives()
+    names = [f"{chr(65 + i)}:\\" for i in range(26) if there >> i & 1]
+    return [Path(n) for n in names if kernel.GetDriveTypeW(n) in (2, 3) and os.path.isdir(n)]
 
 
 class _Speaker:

@@ -13,21 +13,25 @@ namespace {
 constexpr DWORD kWakeRule = 1;
 constexpr DWORD kOtherRule = 2;
 constexpr DWORD kSimilarRule = 3;
+constexpr DWORD kFartherRule = 4;
 // The similar phrases below catch nearly all mistakes, so this can be low enough for every accent.
 constexpr float kEnough = 0.65f;
-constexpr float kPerhaps = 0.35f;  // enough if it was called clearly
+constexpr float kPerhaps = 0.3f;  // enough if it was called clearly
+constexpr float kFarther = 0.75f;  // the same for kFar
 
 constexpr const wchar_t* kWake[] = {L"nine S", L"hey nine S"};
-// A real "nine S" sometimes becomes one of these. Alone they also come from background sound, so
-// they only count when called clearly.
-constexpr const wchar_t* kSimilar[] = {L"nines", L"nine as", L"hey nines", L"hey nine as"};
+// A real "nine S" often becomes one of these, above all with an Arabic accent. They also come from
+// background sound, so they only count when called clearly.
+constexpr const wchar_t* kSimilar[] = {L"nine is"};
+// These come more often from other words, so they have to be recognised well too.
+constexpr const wchar_t* kFar[] = {L"mine yes", L"nine yes", L"nine as"};
 // These compete with the wake phrase, so they aren't mistaken for it.
 // Tried with windows/test/voice_test.cpp.
 constexpr const wchar_t* kOthers[] = {
-    L"nine",       L"ninety",       L"nine is",       L"nine essays", L"nine of",    L"nine six",
-    L"nine seven", L"nine yes",     L"nine ten",      L"fine yes",    L"mine yes",   L"nine dollars",
-    L"science is", L"nine students", L"sign in",      L"nice",    L"finest",      L"line says",  L"at nine yesterday",
-    L"hey",        L"hey Nina",     L"hey nine is",   L"hey nice", L"hey guys"};
+    L"nine",       L"nines",        L"fine yes",    L"ninety",       L"nine essays", L"nine of",    L"nine six",
+    L"nine seven", L"nine ten",      L"nine dollars",
+    L"science is", L"nine students", L"sign in",      L"nice",    L"finest",      L"line says",  L"it is nine", L"nine o'clock", L"nine and", L"I am fine yes",  L"at nine yesterday",
+    L"hey",        L"hey Nina",     L"hey nine is",   L"hey nines",    L"hey nice", L"hey guys"};
 
 // The microphone of wireless headphones is skipped: using it all the time would turn their
 // music into phone quality.
@@ -129,13 +133,15 @@ bool WakeWord::Start(HWND window, UINT message, const wchar_t* wav) {
     input = SUCCEEDED(recognizer_->SetInput(microphone.Get(), TRUE));
   }
   if (!input || FAILED(recognizer_->CreateRecoContext(&context_)) ||
-      FAILED(context_->SetInterest(SPFEI(SPEI_RECOGNITION) | SPFEI(SPEI_END_SR_STREAM),
-                                   SPFEI(SPEI_RECOGNITION) | SPFEI(SPEI_END_SR_STREAM))) ||
+      // Without SPEI_FALSE_RECOGNITION, Windows drops what it isn't sure of, and with an Arabic accent
+      // that is every fourth call.
+      FAILED(context_->SetInterest(SPFEI(SPEI_RECOGNITION) | SPFEI(SPEI_FALSE_RECOGNITION) | SPFEI(SPEI_END_SR_STREAM),
+                                   SPFEI(SPEI_RECOGNITION) | SPFEI(SPEI_FALSE_RECOGNITION) | SPFEI(SPEI_END_SR_STREAM))) ||
       FAILED(context_->SetNotifyWindowMessage(window, message, 0, 0)) ||
       FAILED(context_->CreateGrammar(1, &grammar_)) ||
       FAILED(grammar_->ResetGrammar(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))) ||
       !AddRule(grammar_.Get(), kWakeRule, kWake) || !AddRule(grammar_.Get(), kOtherRule, kOthers) ||
-      !AddRule(grammar_.Get(), kSimilarRule, kSimilar) ||
+      !AddRule(grammar_.Get(), kSimilarRule, kSimilar) || !AddRule(grammar_.Get(), kFartherRule, kFar) ||
       FAILED(grammar_->Commit(0)) || FAILED(grammar_->SetRuleState(nullptr, nullptr, SPRS_ACTIVE))) {
     Stop();
     return false;
@@ -161,14 +167,18 @@ bool WakeWord::CalledClearly(const int16_t* before, size_t before_count, const i
     sum += static_cast<double>(*s) * *s;
   }
   const double loudness = Endpointer::Loudest(phrase, count);
-  return loudness > 500 && loudness > 5 * std::sqrt(sum / kPause);
+  // Windows cleans the sound, so even a quiet voice stands out from the room.
+  return loudness > 180 && loudness > 5 * std::sqrt(sum / kPause);
 }
 
 std::optional<WakeWord::Heard> WakeWord::Next() {
   if (!context_) return std::nullopt;
   SPEVENT event{};
   while (context_->GetEvents(1, &event, nullptr) == S_OK) {
-    if (event.eEventId != SPEI_RECOGNITION || event.elParamType != SPET_LPARAM_IS_OBJECT || !event.lParam) continue;
+    if ((event.eEventId != SPEI_RECOGNITION && event.eEventId != SPEI_FALSE_RECOGNITION) ||
+        event.elParamType != SPET_LPARAM_IS_OBJECT || !event.lParam) {
+      continue;
+    }
     ComPtr<ISpRecoResult> result;
     result.Attach(reinterpret_cast<ISpRecoResult*>(event.lParam));
     SPPHRASE* phrase = nullptr;
@@ -177,8 +187,10 @@ std::optional<WakeWord::Heard> WakeWord::Next() {
     const float confidence = phrase->Rule.SREngineConfidence;
     ::CoTaskMemFree(phrase);
     SPRECORESULTTIMES times{};
-    if (rule == kOtherRule || confidence < (rule == kSimilarRule ? kEnough : kPerhaps) || FAILED(result->GetResultTimes(&times))) continue;
-    return Heard{confidence, rule == kWakeRule && confidence >= kEnough, times.dwTickCount, static_cast<DWORD>(times.ullLength / 10000),
+    if ((rule != kWakeRule && rule != kSimilarRule && rule != kFartherRule) ||
+        confidence < (rule == kFartherRule ? kFarther : kPerhaps) || FAILED(result->GetResultTimes(&times))) continue;
+    const bool sure = event.eEventId == SPEI_RECOGNITION && rule == kWakeRule && confidence >= kEnough;
+    return Heard{confidence, sure, times.dwTickCount, static_cast<DWORD>(times.ullLength / 10000),
                  static_cast<double>(times.ullStart) / 1e7};
   }
   return std::nullopt;

@@ -69,6 +69,23 @@ class _SettingsPageState extends State<SettingsPage> {
             widget.store.settings.save();
             await widget.talk.updateGreeting();
           }),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            for (final MapEntry(key: name, value: about) in {...naturalVoices, '': 'works offline'}.entries)
+              ChoiceChip(
+                label: Text('${name.isEmpty ? 'Windows' : name} · $about'),
+                selected: widget.store.settings.voice == name,
+                onSelected: (_) async {
+                  setState(() => widget.store.settings.voice = name);
+                  widget.store.settings.save();
+                  await widget.talk.updateGreeting();
+                  await widget.talk.tryVoice();
+                },
+              ),
+          ]),
+          const SizedBox(height: 6),
+          const Text('Choose a voice to hear it. The natural ones are made by Google, so the answers it reads go there.',
+              style: TextStyle(color: Nine.muted, height: 1.5)),
         ]),
       );
 

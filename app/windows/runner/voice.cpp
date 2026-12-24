@@ -21,6 +21,7 @@ constexpr size_t kBufferSamples = kRate / 20;  // 50 ms
 constexpr int kBuffers = 20;
 constexpr size_t kRecentSamples = 12 * kRate;
 constexpr int kBeepMs = 400;  // the beep and its echo
+constexpr ULONGLONG kStrictMs = 120'000;
 constexpr int kEchoMs = 200;  // after "Yes, sir"
 constexpr size_t kPause = kRate * 2 / 5;  // after "9S", when no question follows in the same breath
 
@@ -139,6 +140,9 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
         Finish();
       }
       result->Success();
+    } else if (name == "misheard") {
+      strict_until_ = ::GetTickCount64() + kStrictMs;
+      result->Success();
     } else if (name == "cancel") {
       Cancel();
       result->Success();
@@ -158,6 +162,23 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
       }
       Speak(std::move(parts));
       result->Success();
+    } else if (name == "beginSound" && args && std::holds_alternative<bool>(*args)) {
+      result->Success(flutter::EncodableValue(BeginSound(std::get<bool>(*args))));
+    } else if (name == "addSound" && args && std::holds_alternative<std::vector<uint8_t>>(*args)) {
+      AddSound(std::get<std::vector<uint8_t>>(*args));
+      result->Success();
+    } else if (name == "endSound") {
+      EndSound();
+      result->Success();
+    } else if (name == "setGreetingSound" && args && std::holds_alternative<std::vector<uint8_t>>(*args)) {
+      // 16 kHz, 16 bit, mono. Nothing: the voice of Windows.
+      const auto& sound = std::get<std::vector<uint8_t>>(*args);
+      if (::GetTickCount64() < deaf_until_) ::PlaySoundW(nullptr, nullptr, 0);  // it plays from this memory
+      greeting_.assign(sound.size() / 2, 0);
+      if (!greeting_.empty()) std::memcpy(greeting_.data(), sound.data(), greeting_.size() * 2);
+      if (greeting_.empty()) greeting_ = own_greeting_;
+      greeting_wav_ = greeting_.empty() ? std::vector<uint8_t>() : Wav(greeting_);
+      result->Success();
     } else if (name == "stopSpeaking") {
       StopSpeaking();
       result->Success();
@@ -171,7 +192,7 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
   shortcut_ = ::RegisterHotKey(window_, kShortcutId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '9') != FALSE;
   // Ready before it is needed, so the answer comes at once.
   FindVoices();
-  greeting_ = SayToMemory(L"Yes sir.", english_.Get());
+  greeting_ = own_greeting_ = SayToMemory(L"Yes sir.", english_.Get());
   if (!greeting_.empty()) greeting_wav_ = Wav(greeting_);
 }
 
@@ -280,7 +301,8 @@ bool Voice::SetWakeWord(bool on) {
 }
 
 void Voice::OnWake(const WakeWord::Heard& heard) {
-  if (listening_ || (saying_ && (saying_own_name_ || !heard.sure))) return;
+  if (listening_ || ((saying_ || speaker_) && (saying_own_name_ || !heard.sure))) return;
+  if (!heard.sure && ::GetTickCount64() < strict_until_) return;
   // Start from the sound since the wake phrase: there may be a question in the same breath.
   const size_t since_start = static_cast<size_t>(::GetTickCount() - heard.start_tick) * (kRate / 1000);
   const size_t phrase = static_cast<size_t>(heard.length_ms) * (kRate / 1000);
@@ -414,9 +436,72 @@ void Voice::SpeakNext() {
 }
 
 void Voice::StopSpeaking() {
+  CloseSound();
   to_say_.clear();
   if (saying_ && voice_) voice_->Speak(nullptr, SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr);
   saying_ = 0;
+}
+
+// ---- the natural voice ----
+
+bool Voice::BeginSound(bool own_name) {
+  StopSpeaking();
+  constexpr DWORD kSoundRate = 24000;
+  WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, kSoundRate, kSoundRate * 2, 2, 16, 0};
+  if (::waveOutOpen(&speaker_, WAVE_MAPPER, &format, reinterpret_cast<DWORD_PTR>(window_), 0, CALLBACK_WINDOW) !=
+      MMSYSERR_NOERROR) {
+    speaker_ = nullptr;
+    return false;
+  }
+  saying_own_name_ = own_name;
+  more_sound_ = true;
+  return true;
+}
+
+void Voice::AddSound(const std::vector<uint8_t>& sound) {
+  if (!speaker_ || sound.size() < 2) return;
+  auto piece = std::make_unique<Piece>();
+  piece->sound.assign(sound.begin(), sound.end() - sound.size() % 2);
+  piece->header = {};
+  piece->header.lpData = reinterpret_cast<LPSTR>(piece->sound.data());
+  piece->header.dwBufferLength = static_cast<DWORD>(piece->sound.size());
+  if (::waveOutPrepareHeader(speaker_, &piece->header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) return;
+  if (::waveOutWrite(speaker_, &piece->header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+    ::waveOutUnprepareHeader(speaker_, &piece->header, sizeof(WAVEHDR));
+    return;
+  }
+  pieces_.push_back(std::move(piece));
+}
+
+void Voice::EndSound() {
+  more_sound_ = false;
+  OnPlayed();
+}
+
+void Voice::OnPlayed() {
+  if (!speaker_) return;
+  while (!pieces_.empty() && (pieces_.front()->header.dwFlags & WHDR_DONE)) {
+    ::waveOutUnprepareHeader(speaker_, &pieces_.front()->header, sizeof(WAVEHDR));
+    pieces_.pop_front();
+  }
+  if (more_sound_ || !pieces_.empty()) return;
+  CloseSound();
+  Send("spoken");
+}
+
+void Voice::CloseSound() {
+  if (!speaker_) return;
+  const HWAVEOUT closing = speaker_;
+  speaker_ = nullptr;
+  more_sound_ = false;
+  ::waveOutReset(closing);
+  for (auto& piece : pieces_) ::waveOutUnprepareHeader(closing, &piece->header, sizeof(WAVEHDR));
+  pieces_.clear();
+  ::waveOutClose(closing);
+  // As in CloseMicrophone.
+  MSG message;
+  while (::PeekMessageW(&message, window_, MM_WOM_OPEN, MM_WOM_DONE, PM_REMOVE)) {
+  }
 }
 
 void Voice::OnSpeechEvents() {
@@ -433,6 +518,9 @@ std::optional<LRESULT> Voice::HandleMessage(UINT message, WPARAM wparam, LPARAM 
   switch (message) {
     case MM_WIM_DATA:
       if (microphone_ && reinterpret_cast<HWAVEIN>(wparam) == microphone_) OnSound(reinterpret_cast<WAVEHDR*>(lparam));
+      return 0;
+    case MM_WOM_DONE:
+      if (speaker_ && reinterpret_cast<HWAVEOUT>(wparam) == speaker_) OnPlayed();
       return 0;
     case kWakeMessage:
       while (const auto heard = wake_word_.Next()) OnWake(*heard);

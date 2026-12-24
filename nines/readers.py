@@ -80,7 +80,7 @@ _READERS = {".pdf": _read_pdf, ".docx": _read_docx, ".pptx": _read_pptx,
 
 def read_file(path: Path) -> list[Section]:
     """Returns the non-empty sections of a file. Raises if it can't be read."""
-    sections = ((where, clean(text)) for where, text in _READERS[path.suffix.lower()](path))
+    sections = ((where, clean(text)) for where, text in _READERS.get(path.suffix.lower(), _read_text)(path))
     return [(where, text) for where, text in sections if text]
 
 

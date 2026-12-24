@@ -51,6 +51,7 @@ class Settings:
     gmail_password: str = ""
     briefing_time: str = ""
     computer_control: bool = False
+    all_drives: bool = True
 
 
 def load_settings() -> Settings:
@@ -94,5 +95,6 @@ def load_settings() -> Settings:
         gmail_password=_env("GMAIL_APP_PASSWORD"),
         briefing_time=_env("BRIEFING_TIME", "08:00"),
         computer_control=sys.platform == "win32" and _env("COMPUTER_CONTROL", "1").lower() in ("1", "true", "yes"),
+        all_drives=_env("ALL_DRIVES", "1").lower() in ("1", "true", "yes"),
         docs_semantic=_env("DOCS_SEMANTIC", "1").lower() in ("1", "true", "yes"),
     )

@@ -61,6 +61,17 @@ class Voice {
   void SpeakNext();
   void OnSpeechEvents();
 
+  // The natural voice: sound that arrives piece by piece, 24 kHz, 16 bit, mono.
+  struct Piece {
+    std::vector<uint8_t> sound;
+    WAVEHDR header;
+  };
+  bool BeginSound(bool own_name);
+  void AddSound(const std::vector<uint8_t>& sound);
+  void EndSound();
+  void CloseSound();
+  void OnPlayed();
+
   HWND window_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   bool shortcut_ = false;
@@ -80,8 +91,10 @@ class Voice {
   bool greets_ = true;             // says "Yes, sir" when called, otherwise it beeps
   std::vector<int16_t> greeting_;  // "Yes, sir"
   std::vector<uint8_t> greeting_wav_;
+  std::vector<int16_t> own_greeting_;  // in the voice of Windows
   ULONGLONG deaf_until_ = 0;  // the time until which sound is ignored, while it says that
   size_t greet_in_ = 0;   // samples until it answers to its name, if no question follows
+  ULONGLONG strict_until_ = 0;  // after a mistake: people are talking, so only a sure "9S" counts
   double caller_ = 0;     // how loud the name was
 
   Microsoft::WRL::ComPtr<ISpVoice> voice_;
@@ -90,6 +103,9 @@ class Voice {
   bool lower_arabic_ = false;  // there is no male Arabic voice, so the female one is lowered
   std::deque<Part> to_say_;
   bool saying_own_name_ = false;  // then 9S must not wake itself
+  HWAVEOUT speaker_ = nullptr;
+  std::deque<std::unique_ptr<Piece>> pieces_;  // being played
+  bool more_sound_ = false;
   ULONG saying_ = 0;  // number of the stream being spoken, 0 when silent
 };
 

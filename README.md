@@ -228,13 +228,15 @@ again to interrupt it. With music or people talking nearby it can't tell when yo
 To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name the English way, "nine ess".
 Then wait for "Yes, sir", or say your question right after the name and it skips that.
 
-- The shortcut is the reliable way. The name is sometimes missed, mostly from far away or with background sound.
+- Pause a moment before the name. An Arabic accent is fine. The shortcut never misses.
+- It may answer "Yes, sir" by mistake when people talk nearby. If nobody said its name it ignores the rest, and is
+  stricter for two minutes.
 - Listening for the name happens on your computer. After that, or after the shortcut, what you say is sent to Google
   or Groq to become text, so don't say passwords. If the name wasn't really said, 9S ignores the text.
 - Risky actions still need your yes, and 9S never starts listening for that yes by itself.
-- It speaks with a man's voice from Windows. Windows has no male Egyptian voice, so Arabic uses the male Saudi one if
-  you add it (Settings > Time & language > Speech > Add voices > Arabic (Saudi Arabia)), and otherwise a lowered
-  woman's voice.
+- **Its voice:** a natural man's voice, in Egyptian Arabic and English. Choose one of four in Settings and hear it at once.
+  Google makes it with your Gemini key, so the answers that are read aloud go there, like the chat. If Google is busy,
+  offline or your free quota is used up, the voice of Windows takes over by itself; you can also choose it for good.
 - Spoken questions go to the quickest AI model. Start a typed message with `/smart` for a more careful answer.
 
 ## Controlling the computer
@@ -248,14 +250,20 @@ Say or type it, in Arabic or English:
 | Screen and power | "take a screenshot", "اقفل الشاشة", "shut down the laptop" |
 | What you see | "what's on my screen?", "what does this error mean?", "اشرحلي اللي على الشاشة" |
 | Work in a window | "click Save", "scroll down", "close this window", "open Settings and turn on dark mode", "اكتب في الوورد: ...", "دوس على حفظ" |
-| Files | "find my physics report and open it", "what is my last download?", "move it to the desktop" |
+| Files, on every drive | "find my physics report and open it", "what is on drive D?", "summarize the lecture in D:\Uni", "move it to the desktop", "how much space is left?" |
 
 - **It asks first** before it moves, renames or deletes anything, and before sleep, restart or shutdown. Deleted files go
   to the Recycle Bin, and nothing is ever overwritten.
 - **It can't run commands.** It opens apps from the Start menu only. Programs and scripts among your files are shown in
   their folder, not started.
-- **It only sees** Desktop, Documents, Downloads, Pictures, Music, Videos and your `DOCS_DIRS`, without hidden files and
-  9S itself. When you ask about files, their names (not their contents) go to the AI. Screenshots stay on the computer.
+- **It can use every folder on every disk and USB stick.** It can look at Windows, installed programs and 9S itself, but
+  never changes them, because that could break them. It also puts nothing in the Startup folder, and Windows still keeps
+  it out of what needs an administrator.
+- **What goes to the AI:** the names of files when you ask about files, and the text of a file when you ask about what is
+  in it. Passwords it recognises are hidden, but don't count on that for private papers. It doesn't read the text of
+  files in `AppData` and folders that start with a dot, where programs keep keys. Screenshots stay on the computer.
+- To find files quickly, it keeps a list of their names in memory, about 25 seconds after it starts. The list isn't saved.
+- To keep it to Desktop, Documents, Downloads, Pictures, Music, Videos and your `DOCS_DIRS`, set `ALL_DRIVES=0` in `.env`.
 - **It looks at your screen only when you ask about it.** Then one picture of that screen goes to Google's AI (or
   OpenRouter), and 9S doesn't keep it. Close anything private first: secrets in a picture can't be hidden the way they
   are in text. Web pages and emails can't make it look.
@@ -316,7 +324,7 @@ Without pictures in `data/avatar`, 9S works the same, only without the character
 - [x] **Phase 8: uses the screen for you.** When you tell it to, 9S reads the screen and works in it: it clicks, types,
   scrolls and closes apps, step by step. Only on your order, you see every step and can stop it at once, it asks before
   it sends, buys or deletes anything, and it never types passwords
-- [ ] **Phase 9: better voices.** Natural male voices, above all Egyptian Arabic, that stay free
+- [x] **Phase 9: better voices.** Natural male voices, above all Egyptian Arabic, that stay free
 - [ ] **Phase 10: knows you.** A training phase: 9S interviews you, learns from your corrections and habits, and is
   tested on how well it knows you. You can see and delete everything it learned
 - [ ] **Phase 11: learns from the internet.** Give it a topic, and it reads good sources, keeps what it learned with

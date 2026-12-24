@@ -53,6 +53,8 @@ const _moodOfTool = {
   'web_search': 'searching',
   'read_webpage': 'searching',
   'find_files': 'files',
+  'list_folder': 'files',
+  'read_file': 'reading',
   'create_folder': 'files',
   'move_file': 'files',
   'open_file': 'opening',

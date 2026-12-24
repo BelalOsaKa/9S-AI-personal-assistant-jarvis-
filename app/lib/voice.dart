@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -44,11 +45,23 @@ class VoicePort {
   Future<void> setGreeting(bool on) => _call('setGreeting', on);
   Future<void> finish() => _call('finish');
   Future<void> cancel() => _call('cancel');
+
+  /// Nobody said "9S", so be stricter for two minutes.
+  Future<void> misheard() => _call('misheard');
   Future<bool> setWakeWord(bool on) async => await _call<bool>('setWakeWord', on) ?? false;
   Future<bool> hasShortcut() async => await _call<bool>('hasShortcut') ?? false;
   Future<void> speak(List<SpokenPart> parts) =>
       _call('speak', [for (final p in parts) {'text': p.text, 'arabic': p.arabic}]);
   Future<void> stopSpeaking() => _call('stopSpeaking');
+
+  /// Sound that arrives in pieces, 24 kHz, 16 bit, mono. The event "spoken" follows after [endSound].
+  /// [ownName]: it says "9S", so it must not wake itself.
+  Future<bool> beginSound({required bool ownName}) async => await _call<bool>('beginSound', ownName) ?? false;
+  Future<void> addSound(Uint8List sound) => _call('addSound', sound);
+  Future<void> endSound() => _call('endSound');
+
+  /// "Yes, sir" as 16 kHz sound, or nothing for the voice of Windows.
+  Future<void> setGreetingSound(Uint8List sound) => _call('setGreetingSound', sound);
 }
 
 enum TalkState { quiet, listening, understanding, answering, speaking }
@@ -71,6 +84,8 @@ class Talk extends ChangeNotifier {
   int _turn = 0; // goes up with everything new, so late answers are ignored
   bool _askedBack = false;
   bool misheard = false; // it only sounded like "9S"
+  List<SpokenPart> _rest = const []; // what the natural voice couldn't read
+  DateTime _voiceBack = DateTime(0); // until then, don't wait for it
   bool _woken = false; // started by hearing "9S", not by a button
 
   bool get available => port.available;
@@ -82,7 +97,31 @@ class Talk extends ChangeNotifier {
   }
 
   /// Someone who turned its voice off doesn't want "Yes, sir" either.
-  Future<void> updateGreeting() => port.setGreeting(store.settings.speakAnswers);
+  Future<void> updateGreeting() async {
+    final voice = store.settings.voice;
+    var sound = Uint8List(0);
+    if (naturalVoices.containsKey(voice)) {
+      try {
+        sound = (await rootBundle.load('assets/yes_sir_${voice.toLowerCase()}.pcm')).buffer.asUint8List();
+      } on Object {
+        // Then Windows says it.
+      }
+    }
+    await port.setGreetingSound(sound);
+    await port.setGreeting(store.settings.speakAnswers);
+  }
+
+  /// Lets the user hear the voice they chose.
+  Future<void> tryVoice() async {
+    await stop();
+    _askedBack = false;
+    _voiceBack = DateTime(0);
+    _set(TalkState.speaking);
+    await _speak(const [
+      SpokenPart("Yes, sir. I'm 9S.", arabic: false),
+      SpokenPart('أنا 9S، تحت أمرك في أي وقت.', arabic: true),
+    ], _turn);
+  }
 
   Future<void> setWakeWord(bool on, {bool save = true}) async {
     wakeWordOn = await port.setWakeWord(on);
@@ -154,6 +193,10 @@ class Talk extends ChangeNotifier {
         _set(TalkState.quiet);
       case 'heard' when state == TalkState.listening:
         unawaited(_answer(value! as Uint8List));
+      case 'spoken' when state == TalkState.speaking && _rest.isNotEmpty:
+        final rest = _rest;
+        _rest = const [];
+        unawaited(port.speak(rest));
       case 'spoken' when state == TalkState.speaking:
         // 9S asked something, so listen for the answer. Not for a yes or no to a risky action: a
         // voice on TV must not be able to approve it.
@@ -175,7 +218,7 @@ class Talk extends ChangeNotifier {
     final String text;
     final bool named;
     try {
-      (:text, :named) = await store.api.hear(sound);
+      (:text, :named) = await store.api.hear(sound, voice: store.settings.speakAnswers ? store.settings.voice : '');
     } on Exception catch (e) {
       if (turn == _turn) _set(TalkState.quiet, e is ApiException ? e.message : "I couldn't reach 9S.");
       return;
@@ -184,6 +227,7 @@ class Talk extends ChangeNotifier {
     // Nobody said "9S", it only sounded like it. A TV must not give orders.
     if (_woken && !named) {
       misheard = true;
+      unawaited(port.misheard());
       return _set(TalkState.quiet);
     }
     // Only the name: the question comes now.
@@ -213,8 +257,87 @@ class Talk extends ChangeNotifier {
     if (!store.settings.speakAnswers || parts.isEmpty) return _set(TalkState.quiet);
     _askedBack = parts.last.text.endsWith('?') || parts.last.text.endsWith('؟');
     _set(TalkState.speaking);
-    await port.speak(parts);
+    await _speak(parts, turn);
   }
+
+  /// With the natural voice if there is one, otherwise with the voice of Windows.
+  Future<void> _speak(List<SpokenPart> parts, int turn) async {
+    _rest = const [];
+    final voice = store.settings.voice;
+    final pieces = inPieces(parts);
+    if (voice.isEmpty || DateTime.now().isBefore(_voiceBack)) return port.speak(parts);
+    // The next piece is made while this one plays.
+    Future<Stream<List<int>>?> fetch(int i) async {
+      if (i >= pieces.length) return null;
+      try {
+        return await store.api.voice(pieces[i].text, voice);
+      } on Exception {
+        return null;
+      }
+    }
+
+    void drop(Future<Stream<List<int>>?> sound) =>
+        unawaited(sound.then((s) => s?.listen((_) {}, onError: (_) {}, cancelOnError: true).cancel()));
+
+    var next = fetch(0);
+    // Waking the speaker takes a moment too, so both at once.
+    final speaker = port.beginSound(ownName: parts.any((p) => p.text.contains('9S')));
+    for (var i = 0; i < pieces.length; i++) {
+      final sound = await next;
+      if (turn != _turn) return drop(Future.value(sound));
+      if (sound == null) {
+        _voiceBack = DateTime.now().add(const Duration(minutes: 2));
+        if (i == 0) return port.speak(parts);
+        _rest = pieces.sublist(i);
+        break;
+      }
+      if (i == 0 && !await speaker) {
+        drop(Future.value(sound));
+        return port.speak(parts);
+      }
+      next = fetch(i + 1);
+      try {
+        final waiting = BytesBuilder(copy: false);
+        var enough = i == 0 ? 9600 : 4800; // a little in advance, so the voice doesn't stutter
+        await for (final bytes in sound.timeout(const Duration(seconds: 6))) {
+          if (turn != _turn) return drop(next);
+          waiting.add(bytes);
+          if (waiting.length < enough) continue;
+          enough = 4800;
+          final all = waiting.takeBytes();
+          final even = all.length - all.length % 2; // two bytes belong together
+          if (even < all.length) waiting.add(all.sublist(even));
+          await port.addSound(Uint8List.sublistView(all, 0, even));
+        }
+        if (turn != _turn) return drop(next);
+        await port.addSound(waiting.takeBytes());
+      } on Exception {
+        // Cut off in the middle: go on with the next piece.
+        if (turn != _turn) return drop(next);
+      }
+    }
+    await port.endSound();
+  }
+}
+
+/// Google's men, and how they sound.
+const naturalVoices = {'Charon': 'calm and deep', 'Orus': 'firm', 'Puck': 'lively', 'Iapetus': 'clear'};
+
+/// Whole sentences, short enough that the sound comes quickly.
+List<SpokenPart> inPieces(List<SpokenPart> parts, {int longest = 260}) {
+  final pieces = <SpokenPart>[];
+  for (final part in parts) {
+    var piece = '';
+    for (final sentence in part.text.split(RegExp(r'(?<=[.!?؟])\s+'))) {
+      if (piece.isNotEmpty && piece.length + sentence.length > longest) {
+        pieces.add(SpokenPart(piece, arabic: part.arabic));
+        piece = '';
+      }
+      piece = piece.isEmpty ? sentence : '$piece $sentence';
+    }
+    if (piece.isNotEmpty) pieces.add(SpokenPart(piece, arabic: part.arabic));
+  }
+  return pieces;
 }
 
 final _symbols = RegExp(r'[^\p{L}\p{M}\p{N}\s.,:;!?،؛؟()%$€£+=/@&"“”«»' "'’" r'\-–]', unicode: true);

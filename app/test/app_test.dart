@@ -62,9 +62,18 @@ class FakeApi extends NinesApi {
 
   String words = '';
   bool named = true;
+  int voiceWorks = 99; // how many pieces, before it fails
+  final List<String> read = [];
 
   @override
-  Future<({String text, bool named})> hear(Uint8List sound) async => (text: words, named: named);
+  Future<Stream<List<int>>> voice(String text, String voice) async {
+    if (read.length >= voiceWorks) throw const ApiException(502, 'no');
+    read.add(text);
+    return Stream.fromIterable([Uint8List(9601), Uint8List(3)]);
+  }
+
+  @override
+  Future<({String text, bool named})> hear(Uint8List sound, {String voice = ''}) async => (text: words, named: named);
 
   @override
   Future<List<Reminder>> reminders() async => [Reminder(id: 1, text: 'أذاكر فيزيا', due: DateTime(2030, 1, 1, 20))];
@@ -115,6 +124,8 @@ class FakePort extends VoicePort {
   @override
   Future<void> cancel() async => calls.add('cancel');
   @override
+  Future<void> misheard() async => calls.add('misheard');
+  @override
   Future<bool> setWakeWord(bool on) async => on && works;
   @override
   Future<bool> hasShortcut() async => true;
@@ -126,6 +137,19 @@ class FakePort extends VoicePort {
 
   @override
   Future<void> stopSpeaking() async => calls.add('stopSpeaking');
+  int bytes = 0;
+  @override
+  Future<bool> beginSound({required bool ownName}) async {
+    calls.add('sound');
+    return works;
+  }
+
+  @override
+  Future<void> addSound(Uint8List sound) async => bytes += sound.length;
+  @override
+  Future<void> endSound() async => calls.add('end');
+  @override
+  Future<void> setGreetingSound(Uint8List sound) async {}
 }
 
 class FakeAvatarPort extends AvatarPort {
@@ -166,7 +190,9 @@ class TestAvatar extends Avatar {
   String? get folder => 'pictures';
 }
 
-AppSettings tempSettings() => AppSettings(File('${Directory.systemTemp.createTempSync('nines').path}/settings.json'));
+/// With the voice of Windows, so nothing has to be loaded.
+AppSettings tempSettings() =>
+    AppSettings(File('${Directory.systemTemp.createTempSync('nines').path}/settings.json'))..voice = '';
 
 void main() {
   group('reading answers', () {
@@ -489,6 +515,34 @@ void main() {
       await job;
       expect(store.driving, isFalse);
       expect(body.calls.last == 'step ' || body.calls.contains('step '), isTrue);
+    });
+
+    test('reads with the natural voice, and Windows helps out', () async {
+      store.settings.voice = 'Charon';
+      const parts = [SpokenPart('One. Two.', arabic: false), SpokenPart('أنا 9S.', arabic: true)];
+      await talk.tryVoice();
+      expect(api.read.length, 2);
+      expect(port.bytes, 2 * 9604);
+      expect(port.calls, containsAllInOrder(['sound', 'end']));
+      port.event('spoken');
+      expect(talk.state, TalkState.quiet);
+
+      api.voiceWorks = 3; // the second piece fails
+      await talk.tryVoice();
+      port.event('spoken');
+      await settle();
+      expect(port.said.single.arabic, isTrue);
+      expect(talk.state, TalkState.speaking);
+      port.event('spoken');
+      expect(talk.state, TalkState.quiet);
+
+      port.calls.clear();
+      await talk.tryVoice(); // nothing works
+      expect(port.calls, contains('speak'));
+      expect(port.calls, isNot(contains('end')));
+
+      expect(inPieces(parts).map((p) => p.text), ['One. Two.', 'أنا 9S.']);
+      expect(inPieces([SpokenPart('${'a' * 200}. ${'b' * 200}. c.', arabic: false)]).length, 2);
     });
 
     test('follows a conversation', () async {

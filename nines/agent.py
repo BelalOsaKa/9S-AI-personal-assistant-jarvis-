@@ -22,6 +22,7 @@ from .persona import build_system_prompt, detect_language, names_a_language
 from .screen import Screen
 from .safety import APPROVAL_SECONDS, Pending, Redactor, Turn, promises_reminder, yes_or_no
 from .speech import Speech
+from .voice import Voice
 from .tools import SCREEN_ACTIONS, Toolbox, time_zone
 
 log = logging.getLogger("nines.agent")
@@ -71,6 +72,7 @@ class Agent:
                                   settings.gmail_password, settings.gmail_password.replace(" ", "")])
         router.redactor = tools.log.redactor = self.redactor
         self.speech = Speech(settings.providers, router.client)
+        self.voice = Voice(settings.providers, router.client)
         self.on_reminder: Callable[[str], None] | None = None  # the terminal prints them
         self._pending: list[Pending] = []
         self._pending_until = 0.0
@@ -93,13 +95,15 @@ class Agent:
             calendar=Calendar(settings.calendar_urls, tz) if settings.calendar_urls else None,
             gmail=Gmail(settings.gmail_address, settings.gmail_password, tz, settings.owner_name)
             if settings.gmail_address and settings.gmail_password else None,
-            computer=Computer(more=settings.docs_dirs) if settings.computer_control else None,
+            computer=Computer(more=settings.docs_dirs, drives=None if settings.all_drives else []) if settings.computer_control else None,
             screen=Screen() if settings.computer_control else None)
         return cls(settings, router, memory, tools)
 
     def start_background(self) -> None:
         """Start the work 9S does by itself: reminders and reading new documents."""
-        if self.tools.computer:  # so the first "open ..." is quick
+        if self.tools.computer:
+            self.tools.computer.learn_names()
+            # So the first "open ..." is quick.
             self._apps_task = asyncio.create_task(asyncio.to_thread(self.tools.computer.load_apps))
         self._reminder_task = asyncio.create_task(self._watch_reminders())
         self._briefing_task = asyncio.create_task(self._watch_briefing())

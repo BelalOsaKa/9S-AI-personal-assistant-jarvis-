@@ -30,11 +30,12 @@ APPS = [App(n, n) for n in ("Google Chrome", "Chrome Remote Desktop", "Word", "W
 class FakeComputer(Computer):
     """Works on real files in a temporary folder, but only writes down what would touch the computer."""
 
-    def __init__(self, base: Path):
+    def __init__(self, base: Path, drives=()):
         names = ("Desktop", "Documents", "Downloads", "Pictures")
         for name in names:
             (base / name).mkdir(parents=True)
-        super().__init__({n: base / n for n in names}, project=base / "Downloads" / "9S")
+        super().__init__({n: base / n for n in names}, project=base / "Downloads" / "9S", drives=drives)
+        self.home = base
         self._apps = APPS
         self.did = []
 
@@ -219,6 +220,91 @@ def test_file_names_are_not_trusted(tmp_path, pc):
 
 def test_real_folders_are_found():
     assert {"Desktop", "Downloads", "Documents"} <= set(known_folders())
+
+
+# ---------- all drives ----------
+
+@pytest.fixture
+def drive(tmp_path, pc):
+    """The same computer, but the whole temporary folder is a drive it may use."""
+    for name in ("Uni/Year 3/Signals Lecture.txt", "Uni/run.bat", "Windows/System32/signals.txt", "Program Files/App/app.txt",
+                 "home/AppData/Roaming/App/signals.json", "home/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/a.txt"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Fourier. password: hunter22x", encoding="utf-8")
+    pc._drives = [tmp_path.resolve()]
+    return pc
+
+
+def test_files_on_every_drive(tmp_path, drive):
+    lecture = str(tmp_path.resolve() / "Uni" / "Year 3" / "Signals Lecture.txt")
+    for _ in range(2):  # first by looking, then from the list of names
+        found = drive.find_files("signals lecture")
+        assert lecture in found and "signals.txt" not in found and "signals.json" not in found
+        drive._learn_names() if drive._naming.acquire(timeout=5) else None
+        assert drive._names
+    assert "Physics Report.pdf" in drive.find_files("physics report")
+    assert "Year 3" in drive.find_files("year 3") and "Nothing" in drive.find_files("year 3", kind="video")
+    drive.open_file(lecture)
+    assert drive.did == [lecture]
+    assert "NOT opened" in drive.open_file(str(tmp_path / "Uni" / "run.bat"))
+    drive.move_file(lecture, "Desktop")
+    assert (drive.folders["Desktop"] / "Signals Lecture.txt").exists()
+    assert lecture not in drive.find_files("signals lecture")  # the list is old, but the file is gone
+
+
+def test_looking_into_folders_and_files(tmp_path, drive):
+    assert "GB free" in drive.list_folder() and "Year 3\\" in drive.list_folder(str(tmp_path / "Uni"))
+    assert "9S.py" in drive.list_folder("Downloads\\9S")
+    assert "Fourier" in drive.read_file(str(tmp_path / "Uni/Year 3/Signals Lecture.txt"))
+    for path in ("home/AppData/Roaming/App/signals.json", "home/Downloads/9S/9S.py", "Uni/run.bat", "Uni"):
+        with pytest.raises(ComputerError):
+            drive.read_file(str(tmp_path / path))
+
+
+@pytest.mark.parametrize("path", [
+    "", "Windows", "Windows/System32/signals.txt", "Program Files/App", "home", "home/Downloads", "home/Downloads/9S/9S.py",
+    "home/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/a.txt", "Uni/Year 3/Signals Lecture.txt:x"])
+def test_what_is_never_changed(tmp_path, drive, path):
+    path = str(tmp_path / path)
+    for action in (drive.delete_file, lambda p: drive.move_file(p, "Desktop")):
+        with pytest.raises(ComputerError):
+            action(path)
+    assert drive.did == []
+
+
+def test_nothing_gets_into_places_that_run_by_themselves(tmp_path, drive):
+    bat = str(tmp_path / "Uni" / "run.bat")
+    for folder in ("home/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup", "Windows", "home/Downloads/9S"):
+        with pytest.raises(ComputerError):
+            drive.move_file(bat, str(tmp_path / folder))
+        with pytest.raises(ComputerError):
+            drive.create_folder(str(tmp_path / folder / "new"))
+
+
+@pytest.mark.parametrize("path", ["\\\\server\\share\\x.txt", "//server/share/x.txt", "\\\\?\\C:\\x.txt", "Uni\\x.txt", "x.txt", "", "Q:\\x.txt"])
+def test_only_whole_paths_on_this_computer(drive, path):
+    for action in (drive.open_file, drive.read_file, drive.delete_file):
+        with pytest.raises(ComputerError):
+            action(path)
+
+
+def test_changes_on_a_drive_still_wait_for_yes(tmp_path, drive):
+    path = str(tmp_path / "Uni" / "Year 3")
+    agent = agent_with(tmp_path, drive, [call("delete_file", path=path), completion("Deleted!")])
+    assert "Not done yet" in run(agent.reply("delete the year 3 folder")).text
+    assert drive.did == []
+    run(agent.reply("yes"))
+    assert drive.did == ["recycle Year 3"]
+
+
+def test_passwords_in_files_are_hidden_from_the_ai(tmp_path, drive):
+    sent = []
+    replies = [call("read_file", path=str(tmp_path / "Uni/Year 3/Signals Lecture.txt")), completion("It is about Fourier.")]
+    agent = make_agent(tmp_path, lambda request: sent.append(request.content.decode()) or replies.pop(0))
+    agent.tools = Toolbox(agent.memory, "Africa/Cairo", computer=drive)
+    run(agent.reply("read the signals lecture"))
+    assert "Fourier" in sent[-1] and "hunter22x" not in "".join(sent)
 
 
 # ---------- who may give orders ----------

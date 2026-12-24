@@ -72,8 +72,8 @@ def _google(calendar: bool, gmail: bool) -> str:
 
 
 COMPUTER = """You can open apps, websites and files on the owner's Windows computer, set its volume, control
-  media, take screenshots, lock it or turn it off, and find, move, rename or delete files. When they ask for one of
-  these, call the tool right away, in the same turn; never say it is done unless the tool said so. When they ask
+  media, take screenshots, lock it or turn it off, and find, read, move, rename or delete
+  files on all its drives. When they ask for one of these, call the tool right away, in the same turn; never say it is done unless the tool said so. When they ask
   about something on their screen, look_at_screen shows it to you.{screen}"""
 
 
