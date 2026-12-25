@@ -69,7 +69,7 @@ _WANTS_ACTION = re.compile(
     r"|دوس|اضغط|انقر|كليك|سكرول|اعمل(?:ي|لي)? فولدر|اطفي|دور علي)(?: |$)")
 ACTIONS = {"open_app", "open_website", "set_volume", "control_media", "take_screenshot", "computer_power", "open_file",
            "create_folder", "move_file", "delete_file", "click", "type_text", "press_key", "scroll", "close_window",
-           "use_window"}
+           "use_window", "run_routine", "save_routine", "start_job", "write_document", "study_topic"}
 
 
 def _plain(text: str) -> str:

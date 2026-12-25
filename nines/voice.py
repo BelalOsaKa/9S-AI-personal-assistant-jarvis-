@@ -56,6 +56,7 @@ class Voice:
         self.provider = gemini if gemini and gemini.enabled else None
         self.client = client
         self._connect = connect
+        self.offline = lambda: False  # then the voice of Windows can start at once
         self._open: tuple[float, str, asyncio.Task] | None = None
         self._hanging_up: set[asyncio.Future] = set()
         self._paused: dict[str, float] = {}  # way -> until when
@@ -140,6 +141,8 @@ class Voice:
         another voice if this raises VoiceError."""
         if not self.provider:
             raise VoiceError("The natural voice needs a Gemini key.")
+        if self.offline():
+            raise VoiceError("There is no internet.")
         text, voice = as_said(text), voice if voice in VOICES else VOICES[0]
         for name, way in (("live", self._live), ("reading", self._reading)):
             if time.monotonic() < self._paused.get(name, 0):

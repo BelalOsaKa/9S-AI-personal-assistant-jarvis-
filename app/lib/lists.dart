@@ -155,7 +155,7 @@ class _ServerListState<T> extends State<_ServerList<T>> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
       decoration: BoxDecoration(
-          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(12)),
+          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(4)),
       child: Row(children: [
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -309,7 +309,7 @@ class _TrainingCardState extends State<_TrainingCard> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(12)),
+          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(4)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('Help 9S know you better', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         const SizedBox(height: 4),

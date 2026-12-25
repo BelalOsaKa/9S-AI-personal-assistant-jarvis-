@@ -17,6 +17,10 @@ def log_to_file() -> None:
 if __name__ == "__main__":
     if "--log" in sys.argv:
         log_to_file()
-    from .web import main
+    if "--check-google" in sys.argv:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        from .check import main
+    else:
+        from .web import main
 
     main()

@@ -1,7 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'core.dart';
+import 'hud.dart';
 import 'rich_message.dart';
 import 'store.dart';
 import 'theme.dart';
@@ -62,10 +66,36 @@ class _ChatPageState extends State<ChatPage> {
       listenable: store,
       builder: (context, _) {
         final messages = store.messages;
-        return Column(children: [
+        return LayoutBuilder(builder: (context, box) => _stage(messages, box.biggest));
+      },
+    );
+  }
+
+  /// The core fills the page until there is something to read. Then it moves aside, or behind the text in a narrow window.
+  Widget _stage(List<Message> messages, Size size) {
+    final empty = messages.isEmpty, beside = !empty && size.width >= 820;
+    final split = beside ? size.width * .54 : 0.0;
+    return Stack(children: [
+      AnimatedPositioned(
+        duration: const Duration(milliseconds: 700),
+        curve: Curves.easeInOutCubic,
+        left: split,
+        right: 0,
+        top: empty ? 0 : beside ? 40 : 20,
+        bottom: empty ? (size.width < 720 ? math.min(320, size.height * .58) : math.min(200, size.height * .32)) : beside ? 60 : 80,
+        child: CoreView(store, widget.talk,
+            light: empty || beside ? 1 : .20, moving: store.settings.moving, onTap: widget.talk.available ? widget.talk.press : null),
+      ),
+      if (size.width >= 620 && (empty || beside)) Positioned(right: 34, top: 26, child: HudClock(moving: store.settings.moving)),
+      if (beside) Positioned(left: split, right: 0, bottom: 30, child: _Caption(store, widget.talk)),
+      Positioned.fill(right: beside ? size.width - split : 0, child: _conversation(messages)),
+    ]);
+  }
+
+  Widget _conversation(List<Message> messages) => Column(children: [
           Expanded(
             child: messages.isEmpty
-                ? _Empty(store, onTry: (t) => _send(t))
+                ? _Empty(store, widget.talk, onTry: (t) => _send(t))
                 : SelectionArea(
                     // Reversed, so it opens at the newest message and stays there.
                     child: ListView.builder(
@@ -81,13 +111,15 @@ class _ChatPageState extends State<ChatPage> {
                     ),
                   ),
           ),
-          if (store.asksForYes) _YesNo(messages.last.text, onAnswer: _send),
-          _TalkBar(widget.talk),
-          _inputBar(),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Column(children: [
+              if (store.asksForYes) _YesNo(messages.last.text, onAnswer: _send),
+              _TalkBar(widget.talk),
+              _inputBar(),
+            ]),
+          ),
         ]);
-      },
-    );
-  }
 
   Widget _inputBar() {
     final ready = store.link == Link.online && !store.thinking;
@@ -118,7 +150,7 @@ class _ChatPageState extends State<ChatPage> {
             child: IconButton.filled(
               tooltip: 'Send',
               onPressed: ready ? _send : null,
-              style: IconButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+              style: IconButton.styleFrom(shape: const CutCorners(cut: 8)),
               icon: const Icon(Icons.arrow_upward_rounded),
             ),
           ),
@@ -167,7 +199,7 @@ class _Bubble extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-              decoration: BoxDecoration(color: Nine.mine, borderRadius: BorderRadius.circular(14)),
+              decoration: ShapeDecoration(color: Nine.mine, shape: CutCorners(cut: 10, side: BorderSide(color: Nine.sand.withValues(alpha: .30)))),
               child: Text(message.text,
                   textDirection: directionOf(message.text),
                   style: const TextStyle(fontSize: 15, height: 1.5, color: Nine.text)),
@@ -248,8 +280,7 @@ class _MicButton extends StatelessWidget {
               style: IconButton.styleFrom(
                 backgroundColor: Nine.panel,
                 foregroundColor: busy ? Nine.sand : Nine.text,
-                side: BorderSide(color: busy ? Nine.sand : Nine.line),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: CutCorners(cut: 8, side: BorderSide(color: busy ? Nine.sand : Nine.line)),
               ),
               icon: Icon(icon),
             ),
@@ -324,9 +355,10 @@ class _YesNo extends StatelessWidget {
 }
 
 class _Empty extends StatelessWidget {
-  const _Empty(this.store, {required this.onTry});
+  const _Empty(this.store, this.talk, {required this.onTry});
 
   final NinesStore store;
+  final Talk talk;
   final void Function(String) onTry;
 
   static const _ideas = [
@@ -338,18 +370,20 @@ class _Empty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final online = store.link == Link.online;
-    return Center(
+    return Align(
+      alignment: Alignment.bottomCenter,
       child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('9S', style: TextStyle(fontSize: 44, fontWeight: FontWeight.w600, letterSpacing: 6, color: Nine.sand)),
-          const SizedBox(height: 10),
+          _Caption(store, talk),
+          const SizedBox(height: 8),
           Text(
             online ? 'How can I help?  ·  أقدر أساعدك في إيه؟' : _waiting(store),
             textAlign: TextAlign.center,
-            style: const TextStyle(color: Nine.muted, fontSize: 15),
+            style: const TextStyle(color: Nine.text, fontSize: 15),
           ),
           if (online) ...[
-            const SizedBox(height: 26),
+            const SizedBox(height: 16),
             Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.center, children: [
               for (final idea in _ideas)
                 OutlinedButton(onPressed: () => onTry(idea), child: Text(idea, textDirection: directionOf(idea))),
@@ -365,4 +399,34 @@ class _Empty extends StatelessWidget {
         Link.waking => 'Starting 9S on this computer…',
         _ => store.problem,
       };
+}
+
+/// What 9S is doing, in letters under the core.
+class _Caption extends StatelessWidget {
+  const _Caption(this.store, this.talk);
+
+  final NinesStore store;
+  final Talk talk;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([store, talk]),
+        builder: (context, _) {
+          final tool = store.activity.replaceAll('_', ' ').toUpperCase();
+          final text = switch (coreMoodOf(store, talk)) {
+            CoreMood.starting => 'STARTING',
+            CoreMood.offline => store.link == Link.locked ? 'LOCKED' : 'OFFLINE',
+            CoreMood.idle => 'READY',
+            CoreMood.listening => 'LISTENING',
+            CoreMood.speaking => 'SPEAKING',
+            CoreMood.asking => 'WAITING FOR YOUR YES',
+            CoreMood.thinking => tool.isEmpty ? 'THINKING' : tool,
+          };
+          return IgnorePointer(
+            child: Text(text,
+                textAlign: TextAlign.center,
+                style: hudText.copyWith(fontSize: 13, letterSpacing: 5, color: Nine.sand, shadows: const [Shadow(color: Color(0xAAFF7A00), blurRadius: 12)])),
+          );
+        },
+      );
 }

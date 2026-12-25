@@ -350,8 +350,11 @@ class Computer:
         endings = KINDS.get(kind)
         end = time.monotonic() + SEARCH_SECONDS
         found: dict[Path, tuple[int, float, bool]] = {}
-        waiting = deque([self.resolve(folder, change=False)] if folder else self.folders.values())
-        note = ""
+        places, note = self._places(folder) if folder else ([], "")
+        folder = folder if places else ""
+        if note and not wanted and not places:
+            raise ComputerError(note)
+        waiting = deque(places or self.folders.values())
         # The newest files are the ones in the owner's folders. By name, look everywhere.
         everywhere = bool(wanted and not folder and self.drives)
         if everywhere and self._names:
@@ -359,7 +362,7 @@ class Computer:
             found.update(self._search_names(wanted, endings))
             if age > NAMES_SECONDS or not found and age > 60:
                 self.learn_names()
-                note = f"\n(The other folders were last looked through {age / 60:.0f} minutes ago. A new look has started: "\
+                note += f"\n(The other folders were last looked through {age / 60:.0f} minutes ago. A new look has started: "\
                        "if it isn't here, try again in a minute.)"
         elif everywhere:
             self.learn_names()
@@ -399,6 +402,10 @@ class Computer:
                     found[path] = (score, info.st_mtime, is_folder)
         most = max((s for s, _, _ in found.values()), default=0)
         best = sorted(((p, v) for p, v in found.items() if v[0] == most), key=lambda x: -x[1][1])
+        if places and wanted and most < len(wanted):  # the folder was only a guess, or it is somewhere else
+            elsewhere = self.find_files(query, "", kind)
+            if not elsewhere.startswith("Nothing") and (not best or not elsewhere.startswith("Only part")):
+                return f"Not in that folder, but elsewhere:\n{elsewhere}"
         if not best:
             return ("Nothing found by that name. Try other words, or the name in the other language (Arabic/English)."
                     + (note or ("\n(Not everything was looked through yet. Try again in a minute.)" if waiting else "")))
@@ -408,6 +415,40 @@ class Computer:
         note += "\n(Stopped early: there are too many files. Give a folder to be sure.)" if waiting else ""
         partly = "Only part of the name matches:\n" if most < len(wanted) else ""
         return f"{partly}Newest first:\n" + "\n".join(lines) + note
+
+    def _places(self, folder: str) -> tuple[list[Path], str]:
+        """The folder meant by a path, or only by a name ("Lectures"). There can be several."""
+        try:
+            full = self.resolve(folder, change=False)
+            return ([full], "") if full.is_dir() else ([full.parent], "")
+        except ComputerError as exc:
+            if re.match(r"\s*[\\/]{2}", str(folder)):  # another computer
+                raise
+            problem = str(exc)
+        name = next((p for p in reversed(re.split(r"[\\/]+", str(folder))) if p.strip()), "")
+        wanted, hits = _words(name), []
+        if not wanted:
+            raise ComputerError(problem)
+        known = [Path(where) for where, _, _ in self._names] or [
+            Path(here, d) for top in self.folders.values() for here, inside, _ in self._walk(top) for d in inside]
+        for path in known:
+            words = _words(path.name)
+            if all(w in words for w in wanted) and not self._is_project(path):
+                hits.append((len(words), len(path.parts), str(path), path))
+        hits.sort()
+        if not hits:
+            return [], f"\n(There is no folder called “{name}”, so everywhere was looked through.)"
+        best = [path for size, _, _, path in hits if size == hits[0][0]][:5]
+        return best, ""
+
+    @staticmethod
+    def _walk(top: Path, seconds: float = 2.0):
+        end = time.monotonic() + seconds
+        for here, inside, files in os.walk(top):
+            inside[:] = [d for d in inside if not d.startswith(".") and d.lower() not in SKIP_FOLDERS]
+            yield here, inside, files
+            if time.monotonic() > end:
+                return
 
     def learn_names(self) -> None:
         """Look through all drives in the background, because that takes too long while somebody waits."""
@@ -481,7 +522,14 @@ class Computer:
             lines = [f"{d}  {shutil.disk_usage(d).free / 1e9:.0f} GB free of {shutil.disk_usage(d).total / 1e9:.0f} GB"
                      for d in self.drives]
             return "\n".join([*lines, "The owner's folders: " + ", ".join(self.folders)])
-        full = self.resolve(path, change=False)
+        try:
+            full = self.resolve(path, change=False)
+        except ComputerError:
+            places, _ = self._places(path)
+            if len(places) != 1:
+                raise ComputerError("several folders have that name: " + ", ".join(map(self.short, places)) + ". Ask which one."
+                                    if places else f"there is no folder called “{path}”.") from None
+            full = places[0]
         if not full.is_dir():
             raise ComputerError(f"{self.short(full)} is not a folder.")
         entries = []

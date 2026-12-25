@@ -34,6 +34,9 @@ class Reminders:
             db.execute("CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL, "
                        "due REAL NOT NULL, repeat TEXT NOT NULL DEFAULT '', "
                        "status TEXT NOT NULL DEFAULT 'active', created REAL NOT NULL)")
+            if "event" not in {r["name"] for r in db.execute("PRAGMA table_info(reminders)")}:
+                # its name in Google Calendar, if it is there too
+                db.execute("ALTER TABLE reminders ADD COLUMN event TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE TABLE IF NOT EXISTS outbox "
                        "(id INTEGER PRIMARY KEY, text TEXT NOT NULL, created REAL NOT NULL)")
 
@@ -78,12 +81,16 @@ class Reminders:
                 raise ValueError(f"there are already {MAX_ACTIVE} active reminders.")
             cur = db.execute("INSERT INTO reminders(text, due, repeat, created) VALUES (?,?,?,?)",
                              (text, due, repeat, now))
-            return {"id": cur.lastrowid, "text": text, "due": due, "repeat": repeat}
+            return {"id": cur.lastrowid, "text": text, "due": due, "repeat": repeat, "event": ""}
 
     def active(self) -> list[dict]:
         with self.memory.transaction() as db:
             return [dict(r) for r in db.execute(
                 "SELECT * FROM reminders WHERE status='active' ORDER BY due").fetchall()]
+
+    def in_calendar(self, reminder_id: int, event: str) -> None:
+        with self.memory.transaction() as db:
+            db.execute("UPDATE reminders SET event=? WHERE id=?", (event, reminder_id))
 
     def cancel(self, reminder_id: int) -> dict | None:
         with self.memory.transaction() as db:

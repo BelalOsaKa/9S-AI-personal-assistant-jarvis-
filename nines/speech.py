@@ -14,12 +14,14 @@ import re
 import httpx
 
 from .config import ProviderSettings
+from .llm import CONNECT_SECONDS
 
 log = logging.getLogger("nines.speech")
 
 MAX_BYTES = 2_000_000  # about one minute of 16 kHz sound
 HEDGE_SECONDS = 4.0  # if a model hasn't answered by then, ask the next one too
-TIMEOUT = 20.0
+TIMEOUT = httpx.Timeout(20.0, connect=CONNECT_SECONDS)
+OFFLINE = "I can't reach the internet, so I can't understand speech right now. Typed orders like “volume 40” still work."
 GROQ_MODEL = "whisper-large-v3-turbo"
 PROMPT = (
     "Write down exactly what is said in this recording, in the language it is spoken. The speaker talks "
@@ -89,24 +91,36 @@ class Speech:
         if not self.ways:
             raise SpeechError("Voice needs a Gemini or Groq key in the .env file.")
         waiting = list(self.ways)
-        running: dict[asyncio.Task, str] = {}
+        running: dict[asyncio.Task, tuple[str, str]] = {}  # the way and its address
+        unreachable, others = set(), False
         try:
             while waiting or running:
                 if waiting:
                     name, way, provider, model = waiting.pop(0)
-                    running[asyncio.create_task(way(provider, model, sound))] = name
+                    running[asyncio.create_task(way(provider, model, sound))] = name, provider.base_url
                 done, _ = await asyncio.wait(running, timeout=HEDGE_SECONDS if waiting else None,
                                              return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
-                    name = running.pop(task)
+                    name, address = running.pop(task)
                     try:
                         text = task.result()
                         return without_wake_phrase(text), called_by_name(text)
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                        log.warning("%s: %s", name, type(exc).__name__)
+                        unreachable.add(address)  # its other models are at the same address
+                        waiting = [w for w in waiting if w[2].base_url != address]
+                        for other in [t for t, (_, there) in running.items() if there == address and not t.done()]:
+                            other.cancel()
+                            del running[other]
+                        continue
                     except httpx.HTTPStatusError as exc:
                         log.warning("%s: HTTP %s", name, exc.response.status_code)
                     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
                         log.warning("%s: %s", name, type(exc).__name__)
+                    others = True
         finally:
             for task in running:
                 task.cancel()
+        if unreachable and not others:
+            raise SpeechError(OFFLINE)
         raise SpeechError("I couldn't turn your voice into text right now. Please try again, or type it.")

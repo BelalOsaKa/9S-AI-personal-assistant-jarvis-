@@ -30,6 +30,7 @@ class AppSettings {
         ..avatarX = data['avatarX'] as int?
         ..avatarY = data['avatarY'] as int?
         ..avatarSize = (data['avatarSize'] as num?)?.toDouble() ?? 0.85
+        ..moving = data['moving'] as bool? ?? true
         ..lastSeen = data['lastSeen'] as int? ?? 0;
     } on Exception catch (_) {
       // First start, or a damaged file: use the defaults.
@@ -48,6 +49,7 @@ class AppSettings {
   bool avatarHidden = false; // told to hide, until it is called
   int? avatarX, avatarY; // where it stands, in screen pixels
   double avatarSize = 0.85;
+  bool moving = true; // the core in the window turns
   int lastSeen = 0; // newest message this device has shown
 
   void save() {
@@ -65,6 +67,7 @@ class AppSettings {
         'avatarX': avatarX,
         'avatarY': avatarY,
         'avatarSize': avatarSize,
+        'moving': moving,
         'lastSeen': lastSeen,
       }));
     } on FileSystemException catch (_) {

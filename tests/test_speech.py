@@ -159,3 +159,23 @@ def run_quickly(job):
     """Like run, but doesn't wait for abandoned threads."""
     loop = asyncio.new_event_loop()
     return loop.run_until_complete(job)
+
+
+def test_without_internet_it_gives_up_at_once():
+    asked = []
+
+    def handler(request):
+        asked.append(request)
+        raise httpx.ConnectTimeout("offline")
+    with pytest.raises(SpeechError, match="can't reach the internet"):
+        run(make_speech(handler, "gemini").transcribe(WAV))
+    assert len(asked) == 1  # the other models are at the same address
+
+
+def test_one_provider_away_is_not_offline():
+    def handler(request):
+        if "groq" in str(request.url):
+            raise httpx.ConnectError("away")
+        return httpx.Response(500)
+    with pytest.raises(SpeechError, match="right now"):
+        run(make_speech(handler, "groq", "gemini").transcribe(WAV))

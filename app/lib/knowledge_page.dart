@@ -134,7 +134,7 @@ class _KnowledgePageState extends State<KnowledgePage> {
       margin: const EdgeInsets.only(bottom: 10),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(12)),
+          color: Nine.panel, border: Border.all(color: Nine.line), borderRadius: BorderRadius.circular(4)),
       child: Material(
         type: MaterialType.transparency,
         child: ExpansionTile(

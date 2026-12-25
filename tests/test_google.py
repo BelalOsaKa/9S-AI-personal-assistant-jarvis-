@@ -305,3 +305,38 @@ def test_telegram_username_links_to_one_account(tmp_path):
     assert len(sent) == 1
     message(7, "new_name")  # the owner, after changing theirs
     assert len(sent) == 2
+
+
+# ---------- the connection check ----------
+
+def test_the_check_shows_no_secrets(tmp_path):
+    from types import SimpleNamespace
+
+    from test_core import make_settings
+
+    from nines.check import check_google
+    from nines.google import GoogleError
+    logins = []
+
+    def check(calendar_urls=(), gmail_address="", gmail_password="", fail=None):
+        def answer(*_):
+            if fail:
+                raise fail
+            return ["private title"] * 3
+
+        def gmail(address, password, tz):
+            logins.append(password)
+            return SimpleNamespace(search=answer)
+        settings = make_settings(tmp_path, calendar_urls=list(calendar_urls), gmail_address=gmail_address, gmail_password=gmail_password)
+        return check_google(settings, lambda urls, tz: SimpleNamespace(events=answer), gmail, lambda *a: SimpleNamespace(check=lambda: None))
+    link, mail = "https://calendar.google.com/calendar/ical/me/private-abc/basic.ics", {"gmail_address": "me@gmail.com"}
+    assert [line[:4] for line in check()] == ["[--]", "[--]"]
+    assert "GMAIL_APP_PASSWORD is empty" in check(**mail)[1]
+    out = check([link], gmail_password="abcd efgh ijkl mnop", **mail)
+    assert "3 events" in out[0] and "3 unread" in out[1] and "private" not in "".join(out)
+    assert "can add, change and delete" in out[2]
+    logins.clear()
+    assert "isn't an app password" in check(gmail_password="hunter22!", **mail)[1] and not logins
+    assert "public address" in check([link.replace("private-abc", "public")])[0]
+    assert "refused" in check([link], fail=GoogleError("refused"))[0]
+    assert "abc" not in check([link], fail=ValueError(link))[0]

@@ -74,6 +74,31 @@ class Topic {
   final List<({String title, String url})> sources;
 }
 
+class Routine {
+  const Routine(this.id, this.name, this.about, {this.enabled = true, this.timed = false});
+
+  final int id;
+  final String name;
+  final String about;
+  final bool enabled;
+  final bool timed; // starts by itself
+}
+
+/// Longer work in the background.
+class Job {
+  const Job(this.id, this.goal, {this.status = 'done', this.result = '', this.file = ''});
+
+  final int id;
+  final String goal;
+  final String status; // waiting, working, done, failed or stopped
+  final String result;
+  final String file;
+
+  bool get active => status == 'waiting' || status == 'working';
+}
+
+typedef Doings = ({List<Routine> routines, List<Job> jobs, String step, Map<String, bool> alerts});
+
 class SyncResult {
   const SyncResult(this.since, this.messages);
 
@@ -287,6 +312,30 @@ class NinesApi {
   Future<void> studyAgain(int id) => _send('POST', '/api/topics/$id/again');
   Future<void> updateTopic(int id, int every) => _send('PUT', '/api/topics/$id', body: {'every': every});
   Future<void> deleteTopic(int id) => _send('DELETE', '/api/topics/$id');
+
+  Future<Doings> doings() async {
+    final data = await _send('GET', '/api/doings') as Map;
+    return (
+      routines: [
+        for (final r in data['routines'] as List)
+          Routine(r['id'] as int, r['name'] as String, r['about'] as String,
+              enabled: r['enabled'] as bool, timed: (r['at'] as String).isNotEmpty)
+      ],
+      jobs: [
+        for (final j in data['jobs'] as List)
+          Job(j['id'] as int, j['goal'] as String,
+              status: j['status'] as String, result: j['result'] as String, file: j['file'] as String)
+      ],
+      step: data['step'] as String,
+      alerts: (data['alerts'] as Map).cast<String, bool>(),
+    );
+  }
+
+  Future<void> runRoutine(int id) => _send('POST', '/api/routines/$id/run', timeout: const Duration(seconds: 60));
+  Future<void> switchRoutine(int id, bool on) => _send('PUT', '/api/routines/$id', body: {'on': on});
+  Future<void> deleteRoutine(int id) => _send('DELETE', '/api/routines/$id');
+  Future<void> deleteJob(int id) => _send('DELETE', '/api/jobs/$id');
+  Future<void> switchAlert(String kind, bool on) => _send('PUT', '/api/alerts/$kind', body: {'on': on});
 
   Future<void> deleteFact(int id) => _send('DELETE', '/api/facts/$id');
 

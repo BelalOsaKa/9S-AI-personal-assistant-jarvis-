@@ -1,6 +1,6 @@
 """Google Calendar and Gmail, without a Google Cloud project.
 
-Calendar is read through its private iCal link, which can't change anything. Gmail is read
+Calendar is read through its private iCal link, which can't change anything (events.py can). Gmail is read
 (never changed) over IMAP and sends over SMTP, with an app password. Both secrets live in .env.
 """
 
@@ -25,6 +25,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 TIMEOUT = 25
+REMINDER_UID = "9s-reminder-"  # 9S's own reminders in the calendar, so it doesn't warn about them twice
 
 
 class GoogleError(Exception):
@@ -67,6 +68,14 @@ class Calendar:
         self._cache[url] = (time.monotonic(), calendar)
         return calendar
 
+    def _sources(self, start: datetime, end: datetime):
+        """The calendars to read, each with where it came from."""
+        for url in self.urls:
+            yield self._load(url), None
+
+    def _note(self, source, component, event: dict) -> None:
+        """For calendars that can be changed."""
+
     def events(self, first: date, days: int = 1, query: str = "") -> list[dict]:
         """Events from the start of `first`, in time order, repeating ones included."""
         import recurring_ical_events
@@ -75,8 +84,8 @@ class Calendar:
         end = start + timedelta(days=days)
         found = []
         with self._lock:
-            for url in self.urls:
-                for ev in recurring_ical_events.of(self._load(url)).between(start, end):
+            for calendar, source in self._sources(start, end):
+                for ev in recurring_ical_events.of(calendar).between(start, end):
                     if str(ev.get("STATUS", "")).upper() == "CANCELLED":
                         continue
                     begin, finish = ev.start, ev.end
@@ -85,7 +94,9 @@ class Calendar:
                         begin, finish = (t.astimezone(self.tz) if t.tzinfo else t.replace(tzinfo=self.tz)
                                          for t in (begin, finish))
                     found.append({"title": str(ev.get("SUMMARY", "")) or "(no title)", "all_day": all_day,
-                                  "start": begin, "end": finish, "place": str(ev.get("LOCATION", ""))})
+                                  "start": begin, "end": finish, "place": str(ev.get("LOCATION", "")),
+                                  "reminder": str(ev.get("UID", "")).startswith(REMINDER_UID)})
+                    self._note(source, ev, found[-1])
         words = query.lower().split()
         found = [e for e in found if all(w in f"{e['title']} {e['place']}".lower() for w in words)]
         return sorted(found, key=lambda e: (str(e["start"])[:10], not e["all_day"], str(e["start"])))

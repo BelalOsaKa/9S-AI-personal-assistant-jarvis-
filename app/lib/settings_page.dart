@@ -64,6 +64,10 @@ class _SettingsPageState extends State<SettingsPage> {
               widget.talk.wakeWordOn,
               widget.talk.setWakeWord),
           if (widget.talk.problem.isNotEmpty) Text(widget.talk.problem, style: const TextStyle(color: Nine.danger)),
+          _switch('Moving core', 'Off shows a still picture of it, which is easier on the battery.', widget.store.settings.moving, (on) async {
+            setState(() => widget.store.settings.moving = on);
+            widget.store.settings.save();
+          }),
           _switch('Read answers aloud', 'Only when you asked by voice.', widget.store.settings.speakAnswers, (on) async {
             setState(() => widget.store.settings.speakAnswers = on);
             widget.store.settings.save();

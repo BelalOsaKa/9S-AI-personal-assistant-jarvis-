@@ -53,6 +53,13 @@ const _moodOfTool = {
   'web_search': 'searching',
   'read_webpage': 'searching',
   'study_topic': 'reading',
+  'run_routine': 'opening',
+  'save_routine': 'memory',
+  'list_routines': 'reminder',
+  'delete_routine': 'deleting',
+  'start_job': 'searching',
+  'stop_jobs': 'deleting',
+  'write_document': 'files',
   'search_knowledge': 'reading',
   'find_files': 'files',
   'list_folder': 'files',
@@ -72,6 +79,8 @@ const _moodOfTool = {
   'send_email': 'mail',
   'calendar_events': 'calendar',
   'add_calendar_event': 'calendar',
+  'change_calendar_event': 'calendar',
+  'delete_calendar_event': 'calendar',
   'set_reminder': 'reminder',
   'list_reminders': 'reminder',
   'cancel_reminder': 'reminder',
@@ -90,7 +99,8 @@ const _moodOfTool = {
 /// Tools that change something, so there is something to be proud of.
 const _changes = {
   'open_app', 'open_website', 'open_file', 'set_volume', 'control_media', 'take_screenshot', 'create_folder', //
-  'move_file', 'delete_file', 'set_reminder', 'cancel_reminder', 'add_calendar_event', 'send_email', 'remember', 'update_fact', 'forget',
+  'move_file', 'delete_file', 'set_reminder', 'cancel_reminder', 'add_calendar_event', 'change_calendar_event', 'delete_calendar_event', 'send_email', 'remember', 'update_fact', 'forget',
+  'run_routine', 'save_routine', 'write_document',
 };
 
 /// Things said to 9S that it reacts to with more than words. Short messages only, so that

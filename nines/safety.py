@@ -149,6 +149,30 @@ def promises_reminder(answer: str) -> bool:
     return _PROMISE.search(re.sub("[\u064B-\u0652\u0640]", "", answer)) is not None
 
 
+_EVENT = re.compile(
+    r"\b(?:added|created|scheduled|moved|rescheduled|deleted|removed|put)\b[^.?!\n]{0,60}\b(?:calendar|event|appointment)\b"
+    r"|\b(?:event|appointment)\b[^.?!\n]{0,40}\b(?:is|has been|was) (?:now )?(?:added|created|scheduled|moved|deleted|removed)\b"
+    r"|(?<!\w)(?:و|ف)?(?:ضفت|أضفت|اضفت|ضفته|ضفتها|اتضاف|اتضافت|سجلت|حطيت|حطيته|مسحت|حذفت|نقلت|عدلت|غيرت|تم(?: \w+)?)"
+    r"[^.؟?!\n]{0,40}(?:كالندر|كاليندر|(?:ال|لل)تقويم|تقويمك)", re.I)
+_NOT_DONE = re.compile(r"\b(?:not|nothing|n['’]t|can['’]?t|couldn['’]?t|could be|should|if|want)\b|(?<!\w)(?:مش|لم|ما|لو|عايز)(?!\w)", re.I)
+
+
+_CHANGE_EVENT = re.compile(
+    r"\b(?:add|put|move|delete|remove|cancel|change|reschedule|schedule|postpone|rename)\b"
+    r"|(?<!\w)(?:و|ف)?(?:ضيف|ضيفلي|أضف|اضف|حط|حطلي|سجل|سجلي|انقل|أنقل|امسح|احذف|الغي|إلغي|غير|غيرلي|عدل|أجل|اجل)(?!\w)", re.I)
+
+
+def wants_event_change(text: str) -> bool:
+    return _CHANGE_EVENT.search(text) is not None
+
+
+def claims_event(answer: str) -> bool:
+    """True if the AI says that it changed the calendar."""
+    text = re.sub("[\u064B-\u0652\u0640]", "", answer)
+    return any(_EVENT.search(part) and not _NOT_DONE.search(part) and not part.rstrip().endswith(("?", "؟"))
+               for part in re.split(r"(?<=[.?!؟\n])", text))
+
+
 def link_was_seen(url: str, seen: str) -> bool:
     """True if this exact link is in text the owner or a tool gave. Stops a malicious page
     from making 9S open an address with the owner's private data written into it."""

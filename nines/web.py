@@ -45,6 +45,10 @@ class EveryIn(BaseModel):
     every: int
 
 
+class OnIn(BaseModel):
+    on: bool
+
+
 class VoiceIn(BaseModel):
     text: str = Field(min_length=1, max_length=1500)
     voice: str = Field(default="", max_length=30)
@@ -229,6 +233,47 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
         if not studies(request).delete(topic_id):
             raise HTTPException(404, "That topic is already gone.")
         request.app.state.agent.tools.log.add("app", "delete_topic", {"topic_id": topic_id}, "done by owner")
+        return {"ok": True}
+
+    @app.get("/api/doings", dependencies=[Depends(check_auth)])
+    async def doings(request: Request):
+        """Routines, work in the background, and warnings."""
+        tools = request.app.state.agent.tools
+        return {"routines": [{"id": r["id"], "name": r["name"], "enabled": r["enabled"], "at": r["at"],
+                              "about": tools.routines.describe(r).removeprefix(r["name"]).strip(" :")} for r in tools.routines.all()],
+                "jobs": tools.jobs.list(), "step": tools.jobs.step, "alerts": tools.alerts.settings()}
+
+    @app.post("/api/routines/{routine_id}/run", dependencies=[Depends(check_auth)])
+    async def run_routine(routine_id: int, request: Request):
+        tools = request.app.state.agent.tools
+        r = tools.routines.get(routine_id)
+        if not r:
+            raise HTTPException(404, "That routine is gone.")
+        return {"done": await tools.start_routine(r)}
+
+    @app.put("/api/routines/{routine_id}", dependencies=[Depends(check_auth)])
+    async def switch_routine(routine_id: int, body: OnIn, request: Request):
+        if not request.app.state.agent.tools.routines.enable(routine_id, body.on):
+            raise HTTPException(404, "That routine is gone.")
+        return {"ok": True}
+
+    @app.delete("/api/routines/{routine_id}", dependencies=[Depends(check_auth)])
+    async def delete_routine(routine_id: int, request: Request):
+        if not request.app.state.agent.tools.routines.delete(routine_id):
+            raise HTTPException(404, "That routine is already gone.")
+        return {"ok": True}
+
+    @app.delete("/api/jobs/{job_id}", dependencies=[Depends(check_auth)])
+    async def delete_job(job_id: int, request: Request):
+        """Stops it too, if it is running."""
+        if not request.app.state.agent.tools.jobs.delete(job_id):
+            raise HTTPException(404, "That job is already gone.")
+        return {"ok": True}
+
+    @app.put("/api/alerts/{kind}", dependencies=[Depends(check_auth)])
+    async def switch_alert(kind: str, body: OnIn, request: Request):
+        if not request.app.state.agent.tools.alerts.switch(kind, body.on):
+            raise HTTPException(404, "There is no such warning.")
         return {"ok": True}
 
     @app.get("/")

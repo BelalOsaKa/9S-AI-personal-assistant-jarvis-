@@ -331,3 +331,33 @@ def test_ai_failures_are_explained_without_technical_text(tmp_path):
     agent = make_agent(tmp_path / "b", lambda r: httpx.Response(400, json={"error": "technical details"}))
     answer = run(agent.reply("hello"))
     assert "HTTP 400" in answer.text and "technical" not in answer.text
+
+
+# ---------- without internet ----------
+
+def test_no_internet_is_said_plainly_and_not_tried_again_and_again(tmp_path):
+    asked, down = [], [True]
+
+    def handler(request):
+        asked.append(str(request.url))
+        if down[0]:
+            raise httpx.ConnectTimeout("offline")
+        return completion("Hello.")
+    agent = make_agent(tmp_path, handler)
+    for models in agent.router.providers.values():
+        models *= 3  # several models at the same address
+
+    async def go():
+        said = await agent.reply("مين اخترع التليفون؟")
+        assert "مش قادر أوصل للإنترنت" in said.text and len(asked) == 2 and agent.router.offline
+        said = await agent.reply("who invented the phone?")
+        assert "can't reach the internet" in said.text and "HTTP" not in said.text
+        down[0] = False
+        assert (await agent.reply("hello there")).text == "Hello." and not agent.router.offline
+    run(go())
+
+
+def test_a_busy_ai_is_not_offline(tmp_path):
+    agent = make_agent(tmp_path, lambda r: httpx.Response(429, text="limit"))
+    said = run(agent.reply("who invented the phone?"))
+    assert "internet" not in said.text and not agent.router.offline

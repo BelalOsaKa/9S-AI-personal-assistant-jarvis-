@@ -144,6 +144,7 @@ class TelegramBot:
             {"command": "docs", "description": "Documents I can search"},
             {"command": "reset", "description": "Fresh conversation"},
         ])
+        failing = 0
         while True:
             try:
                 updates = await self.call("getUpdates", offset=self.offset, timeout=50,
@@ -151,9 +152,14 @@ class TelegramBot:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning("Telegram polling error: %s", exc)
-                await asyncio.sleep(5)
+                if not failing:  # once, not again and again while the internet is away
+                    log.warning("Telegram can't be reached: %s", exc or type(exc).__name__)
+                failing += 1
+                await asyncio.sleep(min(5 * failing, 30))
                 continue
+            if failing:
+                log.info("Telegram is back")
+                failing = 0
             for update in updates:
                 self.offset = update["update_id"] + 1
                 if "message" in update:

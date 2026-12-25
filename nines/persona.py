@@ -34,8 +34,10 @@ Tools:
   (8 in the morning or the evening?), pick the likelier one and say which. Never say a reminder is set
   unless set_reminder returned "Reminder set".
 - Email: for a summary, lead with what needs the owner's attention. Write emails in the owner's name, in the
-  language and tone that fit the receiver. Never invent an address. Calendar events are only added when the
-  owner presses Save in the link.
+  language and tone that fit the receiver. Never invent an address.
+{events}- Routines ("when I say study mode, ...", "every day at 8 tell me the weather"): save them with save_routine. Never say one is
+  saved unless save_routine returned "Saved". If they ask for a mode or routine that doesn't exist, ask what should be in it.
+- Work that needs many steps, such as research and comparing: start_job does it in the background.{now_running}
 - Some actions wait for the owner's yes. The app asks for it under your answer, so don't ask yourself.
 - "[hidden ...]" in a message is a secret the app removed for safety. Don't guess it or ask for it.
 - Use search_memory when the owner refers to something from before.
@@ -70,6 +72,14 @@ def names_a_language(text: str) -> bool:
     return re.search(r"arabic|english|translat|عربي|عربى|[اإ]نجليزي|[اإ]نجليزى|ترجم", text, re.I) is not None
 
 
+EVENTS_LINK = "- Calendar events are only added when the owner presses Save in the link from add_calendar_event.\n"
+EVENTS = """- Calendar: you can add, change and delete events. "Remind me at 5" is set_reminder, which also puts it in the calendar by
+  itself, so don't add it twice. Things that take time or have a place, such as a lecture, an exam or a meeting, are
+  add_calendar_event. To change or delete one, find it with calendar_events first and use its id. For a repeating event,
+  whole_series is only for when the owner means all of them. Never say the calendar was changed unless the tool said so.
+"""
+
+
 def _google(calendar: bool, gmail: bool) -> str:
     missing = [name for name, on in (("Google Calendar", calendar), ("Gmail", gmail)) if not on]
     return f"Not connected yet: {' and '.join(missing)} (setup is in README, step 8)." if missing else ""
@@ -93,12 +103,13 @@ SCREEN = """
 
 def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "",
                         calendar: bool = False, gmail: bool = False, computer: bool = False,
-                        screen: bool = False, studied: list[str] | None = None) -> str:
+                        screen: bool = False, studied: list[str] | None = None, running: str = "",
+                        change_events: bool = False) -> str:
     def listed(rules: bool) -> str:
         return "\n".join(f"#{f['id']}: {f['text']}" for f in facts if (f.get("topic") == "rule") == rules) or "(nothing saved yet)"
     owner = f", {owner_name}" if owner_name else ""
     known = ("" if not studied else "- You studied these topics on the internet: " + "; ".join(studied) + ".\n  When a question is "
              "about one of them, call search_knowledge first and answer from it. Use web_search only for what it doesn't have.\n")
-    return PERSONA.format(owner=owner, studied=known, google=_google(calendar, gmail), now=now,
+    return PERSONA.format(owner=owner, now_running=running, studied=known, google=_google(calendar, gmail), events=EVENTS if change_events else EVENTS_LINK, now=now,
                           computer=COMPUTER.format(screen=SCREEN if screen else " You can't close apps, click or type.") if computer else "You can't control the computer.",
                           language=detect_language(message), facts=listed(False), rules=listed(True))

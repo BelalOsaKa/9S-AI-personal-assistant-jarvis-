@@ -220,7 +220,14 @@ class Talk extends ChangeNotifier {
     try {
       (:text, :named) = await store.api.hear(sound, voice: store.settings.speakAnswers ? store.settings.voice : '');
     } on Exception catch (e) {
-      if (turn == _turn) _set(TalkState.quiet, e is ApiException ? e.message : "I couldn't reach 9S.");
+      if (turn != _turn) return;
+      final problem = e is ApiException ? e.message : "I couldn't reach 9S.";
+      if (!store.settings.speakAnswers) return _set(TalkState.quiet, problem);
+      // Said aloud too, because the window may be closed. The voice of Windows needs no internet.
+      _askedBack = false;
+      _rest = const [];
+      _set(TalkState.speaking, problem);
+      await port.speak(speakable(problem));
       return;
     }
     if (turn != _turn) return;

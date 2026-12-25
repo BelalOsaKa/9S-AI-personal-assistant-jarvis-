@@ -29,6 +29,7 @@ control of your Windows computer, a Windows app, a web page and a Telegram bot.
 | `nines/orders.py` | Simple orders like "volume down", understood without an AI. |
 | `nines/safety.py` | Hides secrets from the AI, asks you before risky actions, keeps the action log. |
 | `nines/google.py` | Reads Google Calendar and Gmail, and sends email after your yes. |
+| `nines/events.py` | Adds, changes and deletes events in Google Calendar. |
 | `nines/briefing.py` | The morning briefing. |
 | `nines/reminders.py` | Saves reminders and delivers them when they are due. |
 | `nines/documents.py` | Searchable index of your files, by words and by meaning. Kept in `data/docs.db`. |
@@ -167,14 +168,23 @@ block these two features.
 > use them to improve its models. Login codes, passwords and links are removed first, the rest is not. If that
 > isn't OK for your mail, connect only the calendar.
 
-**Calendar** (9S can read it, not change it)
+**Calendar** (with this link alone 9S can read it; with Gmail below he can change it too)
 
 1. On a computer, open [Google Calendar settings](https://calendar.google.com/calendar/r/settings) and click your calendar
    on the left.
 2. Under *Integrate calendar*, copy the **Secret address in iCal format**.
 3. Put it in `.env` as `GOOGLE_CALENDAR_ICS=...`. Anyone with this link can read your calendar, so never share it.
 
-When you ask 9S to add an event, it gives you a link with everything filled in, and you press Save.
+With Gmail connected on the **same Google account**, 9S also adds, changes and deletes events: *"remind me tomorrow at 5 to call
+Ahmed"*, *"ضيف امتحان الكنترول يوم الأحد الساعة 10"*, *"move the dentist to Monday"*, *"gym every Tuesday at 6 until June"*.
+
+- Adding happens right away. Changing or deleting waits for your yes.
+- Reminders go in the calendar too, so your phone rings even when the laptop is off. Ones less than two hours away stay in 9S only.
+- Events with other people in them are left to you, because Google would write to them.
+- Without Gmail, 9S gives you a link with everything filled in, and you press Save.
+
+This uses the older way into Google Calendar that still accepts app passwords. Google can close it one day; then 9S goes back to
+reading and to the link.
 
 **Gmail**
 
@@ -185,12 +195,23 @@ When you ask 9S to add an event, it gives you a link with everything filled in, 
 An app password opens your whole mailbox, so keep it only in `.env`. You can delete it on the same page at any
 time, which cuts 9S off at once. 9S never deletes, moves or marks your mail.
 
+To see if it works, run this in the project folder. It shows only counts, not your events or mail:
+
+```powershell
+.venv\Scripts\python.exe -m nines --check-google
+```
+
 Then restart 9S and ask: *"عندي ايه بكرة؟"*, *"any important emails today?"*, *"reply to Ahmed that I'll be late"*.
 
 ## 9. Morning briefing
 
 With Calendar or Gmail connected, 9S sends you your day every morning: events, reminders and emails that need
 attention. Set the time with `BRIEFING_TIME=08:00` in `.env` (empty = off), or type `/briefing` at any time.
+
+## Without internet
+
+9S notices within a few seconds and says so. Your routines, simple orders such as "open Word" or "volume 40", and reminders that
+are already set still work when you type or press them. Understanding your voice and answering questions need the internet.
 
 ## Commands (web, Telegram, terminal)
 
@@ -207,6 +228,7 @@ attention. Set the time with `BRIEFING_TIME=08:00` in `.env` (empty = off), or t
 | `/interview` | 9S asks you a few questions to know you better |
 | `/quiz` | 9S tests how well it knows you |
 | `/study <topic>` | 9S studies it on the internet; without a topic, it lists what it studied |
+| `/routines` | Your routines, such as study mode |
 | `/reset` | Fresh conversation (facts are kept) |
 | `/help` | Help |
 
@@ -248,6 +270,34 @@ Say "study how solar cells work" or "ذاكر موضوع مرشح كالمان",
   A free [Tavily](https://app.tavily.com) key (1,000 searches a month, no card) avoids that: put it in `.env` as
   `TAVILY_API_KEY=...` and restart 9S. The search words then go to Tavily.
 - It can't read videos, PDFs on websites, or pages that need a login. Some sites, such as Wikipedia, may refuse 9S.
+
+## Routines, longer work and warnings
+
+All of it is on the **Routines** page of the app.
+
+**Routines** are steps that run together. Tell 9S once:
+
+- "When I say study mode, set the volume to 20, open Word, no warnings for 50 minutes, and remind me in 50 minutes to rest"
+- "كل يوم الساعة 8 الصبح قولي حالة الطقس في القاهرة"
+
+Then say "study mode", or let it start at its time. 9S shows the exact steps when it saves one. A routine can open apps, websites
+and files, set the volume, control music, set a reminder, lock the screen, hold warnings, show a message, and find something
+out for you. It can't delete, move, send or type anything. Timed routines need the laptop to be on; 9S catches up if it is at
+most 30 minutes late.
+
+**Longer work:** "compare the best laptops under 30,000 pounds and write me a report". 9S searches, opens pages and compares in the
+background, while you do something else, and tells you when it is done. It opens pages from several websites and checks that the
+numbers in its report are really on them. Without internet, it waits and goes on later. Longer results become a Word document in
+`Documents\9S`. There it can only look things up and write: nothing is sent, changed or deleted. Check important facts at the links.
+
+**Warnings** come by themselves, once each, and can be switched off one by one:
+
+- the battery is at 20% or 10% and not charging; a drive has less than 5 GB free
+- an exam, deadline or trip that 9S remembers, on the day and the day before
+- a calendar event in 15 minutes, and emails that Gmail marks as important, if you connected them
+
+From 23:00 to 7:00, only the battery and your calendar may disturb you. To find the dates, 9S sends its saved facts to the AI once a
+day.
 
 ## Talking to 9S
 
@@ -310,6 +360,16 @@ Say or type it, in Arabic or English:
 - To turn all of this off, set `COMPUTER_CONTROL=0` in `.env`.
 - These orders also work from Telegram, for you only.
 
+## The window
+
+The middle of the window is 9S's core: thousands of glowing lines that turn in 3D. It shows what 9S is doing. It builds
+itself up while 9S starts, moves with your voice, spins faster while it thinks or works, pulses while it speaks, and
+glows dark red without a connection. **Click** it to talk, **drag** it to turn it. In a chat it moves to the side, or
+behind the text if the window is narrow.
+
+It draws less often while nothing happens or another window is in front, and stops in the tray. On battery, you can turn
+off **Moving core** in Settings.
+
 ## The character on the desktop
 
 9S stands on your desktop, above the other windows, with nothing behind it. It listens, thinks and talks with you, and has
@@ -360,7 +420,8 @@ Without pictures in `data/avatar`, 9S works the same, only without the character
   knows you. You can see, correct and delete everything it learned
 - [x] **Phase 11: learns from the internet.** Give it a topic, and it reads good sources, keeps what it learned with
   links, and keeps it up to date
-- [ ] **Phase 12: acts by itself.** Tasks with several steps, routines, and useful warnings before you ask
+- [x] **Phase 12: acts by itself.** Routines such as "study mode", longer work in the background with a Word report, and
+  useful warnings before you ask
 
 **Only after the desktop is finished:**
 

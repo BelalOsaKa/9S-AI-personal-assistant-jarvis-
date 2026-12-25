@@ -156,6 +156,26 @@ def test_find_files(pc):
     assert "9S" not in pc.find_files("", "Downloads") and "Nothing" in pc.find_files("zebra")
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_a_folder_by_its_name_only(tmp_path, drive, known):
+    """The AI often gives "Year 3" and not the whole path."""
+    (drive.folders["Documents"] / "Lectures").mkdir()
+    (drive.folders["Documents"] / "Lectures" / "week one.pdf").write_text("x")
+    if known:
+        drive._naming.acquire()
+        drive._learn_names()
+    for folder in ("Lectures", "lectures\\", "Downloads\\Lectures"):
+        assert "week one.pdf" in drive.find_files("week one", folder), folder
+    assert "week one.pdf" in drive.find_files("", "Lectures") and "week one.pdf" in drive.list_folder("Lectures")
+    assert "week one.pdf" in drive.find_files("week one", "no such folder")
+    out = drive.find_files("week one", "Downloads")  # it is somewhere else
+    assert out.startswith("Not in that folder, but elsewhere") and "week one.pdf" in out
+    for wrong in (lambda: drive.find_files("", "no such folder"), lambda: drive.list_folder("no such folder"),
+                  lambda: drive.find_files("x", "\\\\server\\share")):
+        with pytest.raises(ComputerError):
+            wrong()
+
+
 @pytest.mark.parametrize("path", [
     "..\\outside.txt", "Downloads\\..\\..\\outside.txt", "C:\\Windows\\win.ini", "\\\\server\\share\\x.txt",
     "Documents\\.secret\\physics.txt", "Downloads\\9S\\.env", "Downloads\\9S\\9S.py", "Downloads\\9S",

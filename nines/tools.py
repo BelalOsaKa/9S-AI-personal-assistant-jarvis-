@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import ipaddress
 import json
@@ -11,7 +12,7 @@ import re
 import socket
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Awaitable, Callable
 from urllib.parse import urlparse
 from xml.etree import ElementTree
@@ -21,15 +22,20 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .computer import KINDS, MEDIA_KEYS, Computer, ComputerError
+from .alerts import Alerts
 from .documents import Documents
+from .events import REPEATS, OwnCalendar, Unsure
+from .jobs import Jobs
+from .routines import DAYS, KINDS as STEP_KINDS, Routines
 from .study import Study, speaks_arabic, started
 from .google import Calendar, Gmail, GoogleError, add_event_link
 from .memory import Memory
 from .orders import may_drive, may_look
-from .reminders import Reminders
+from .reminders import Reminders, is_arabic
 from .safety import ActionLog, Pending, Redactor, Turn, link_was_seen
 from .screen import Screen
 from .training import TOPICS
+from .writer import save as save_document
 
 log = logging.getLogger("nines.tools")
 ToolFn = Callable[..., Awaitable[str]]
@@ -38,6 +44,8 @@ MAX_PAGE_CHARS = 8000
 SEARCH_BACKENDS = ("yahoo", "duckduckgo", "startpage", "mojeek", "brave")
 SEARCH_HEDGE = 2.0  # if a search engine hasn't answered by then, ask the next one too
 SEARCH_SECONDS = 8.0  # for the whole search
+SHORT_REMINDER = 2 * 3600  # sooner than this, a reminder stays out of the calendar
+EVENT_TOOLS = {"add_calendar_event", "change_calendar_event", "delete_calendar_event"}
 
 
 def time_zone(name: str) -> ZoneInfo:
@@ -108,12 +116,23 @@ class Toolbox:
             follow_redirects=False, headers={"User-Agent": "Mozilla/5.0 (9S assistant)"})
         self.reminders = Reminders(memory, self.tz)
         self.log = ActionLog(memory, Redactor())
+        self.routines = Routines(memory, self.tz)
+        self.jobs = Jobs(memory)
+        self.alerts = Alerts(memory, self)
         self.turn = Turn()
         self.looked = -1e9  # when the screen was last seen
         self.doing = ""  # the tool in use for the current answer, shown by the avatar
         self.step = ""  # the same in words, while working in a window
         self._tools: dict[str, Tool] = {}
         self._register_defaults()
+
+    def fresh(self) -> "Toolbox":
+        """The same tools for work in the background, so it can't mix with what the owner is talking about.
+        It can't work in the owner's windows."""
+        other = copy.copy(self)
+        other.turn, other.screen, other.doing, other.step, other._tools = Turn(), None, "", "", {}
+        other._register_defaults()
+        return other
 
     # ---- registry ----
     def register(self, schema: dict, fn: ToolFn, **options) -> None:
@@ -224,14 +243,32 @@ class Toolbox:
         self.register(_schema(
             "cancel_reminder", "Cancel a reminder by its id (see list_reminders).",
             {"reminder_id": {"type": "integer"}}, ["reminder_id"]), self.cancel_reminder)
-        self.register(_schema(
-            "add_calendar_event", "Prepare a new event for the owner's Google Calendar. This doesn't add it: "
-            "the owner gets a link and presses Save.",
-            {"title": {"type": "string"},
-             "start": {"type": "string", "description": "Local time, as YYYY-MM-DD HH:MM (24-hour)"},
-             "minutes": {"type": "integer", "description": "How long it lasts, default 60"},
-             "place": {"type": "string"}},
-            ["title", "start"]), self.add_calendar_event)
+        event = {"title": {"type": "string", "description": "In the owner's language"},
+                 "start": {"type": "string", "description": "Local time, as YYYY-MM-DD HH:MM (24-hour)"},
+                 "minutes": {"type": "integer", "description": "How long it lasts, default 60"},
+                 "place": {"type": "string"}}
+        if not self.can_change_events:
+            self.register(_schema(
+                "add_calendar_event", "Prepare a new event for the owner's Google Calendar. This doesn't add it: "
+                "the owner gets a link and presses Save.", event, ["title", "start"]), self.add_calendar_event)
+        else:
+            event["start"] = {"type": "string", "description": "Local time, as YYYY-MM-DD HH:MM (24-hour), or only YYYY-MM-DD "
+                              "for something that takes the whole day"}
+            series = {"type": "boolean", "description": "For a repeating event: true = all of them, false = only this one (default)"}
+            self.register(_schema(
+                "add_calendar_event", "Add an event to the owner's Google Calendar, right away.",
+                {**event, "repeat": {"type": "string", "enum": ["none", "daily", "weekly", "monthly", "yearly"]},
+                 "until": {"type": "string", "description": "Last day of a repeating event, YYYY-MM-DD (optional)"},
+                 "alert_minutes": {"type": "integer", "description": "The phone's alert, minutes before. Default 15"}},
+                ["title", "start"]), self.add_calendar_event, confirm=self._confirm_add_event, confirm_always=False)
+            self.register(_schema(
+                "change_calendar_event", "Change an event: its time, length, title or place. Give only what changes.",
+                {"event_id": {"type": "integer", "description": "The id from calendar_events"}, **event, "whole_series": series},
+                ["event_id"]), self.change_calendar_event, confirm=self._confirm_change_event)
+            self.register(_schema(
+                "delete_calendar_event", "Delete an event from the owner's Google Calendar.",
+                {"event_id": {"type": "integer", "description": "The id from calendar_events"}, "whole_series": series},
+                ["event_id"]), self.delete_calendar_event, confirm=self._confirm_delete_event)
         if self.calendar:
             self.register(_schema(
                 "calendar_events", "Read the owner's Google Calendar: what is on, when they are free, "
@@ -259,6 +296,7 @@ class Toolbox:
                  "body": {"type": "string"},
                  "reply_to_id": {"type": "string", "description": "To reply: the id from check_email"}},
                 ["subject", "body"]), self.send_email, confirm=self._confirm_email)
+        self._register_routines()
         if self.computer:
             self._register_computer()
         if self.study:
@@ -393,6 +431,122 @@ class Toolbox:
         if len(text) > longest:
             text = text[:longest] + "\n[...cut...]"
         return title, url.split("#")[0], text
+
+    # ---- routines and longer jobs ----
+    def _register_routines(self) -> None:
+        name = {"type": "string", "description": "The routine's name"}
+        self.register(_schema(
+            "save_routine", "Save a routine: steps that run together when the owner says its name (\"study mode\"), or by "
+            "themselves at a set time. It only saves it; don't do the steps now. The same name replaces the old one, so to change "
+            "one, call list_routines and save all its steps again. Only for what the owner asked for, and don't also remember it. Times and days are only for "
+            "routines that should start by themselves. For a plain reminder use set_reminder.",
+            {"name": name,
+             "steps": {"type": "array", "items": {"type": "object", "properties": {
+                 "do": {"type": "string", "enum": list(STEP_KINDS)},
+                 "what": {"type": "string", "description": "; ".join(f"{k}: {v}" for k, v in STEP_KINDS.items())},
+                 "minutes": {"type": "integer"}}, "required": ["do"]}},
+             "at": {"type": "string", "description": "HH:MM, 24-hour. Empty if it starts only by its name"},
+             "days": {"type": "array", "items": {"type": "string", "enum": list(DAYS)}, "description": "Empty for every day"}},
+            ["name", "steps"]), self.save_routine, confirm=self._confirm_routine, confirm_always=False)
+        self.register(_schema("run_routine", "Start a saved routine now.", {"name": name}, ["name"]), self.run_routine,
+                      confirm=lambda name: self._say(f"تشغيل روتين «{name}»", f"Start the routine “{name}”"), confirm_always=False)
+        self.register(_schema("list_routines", "The saved routines with their steps.", {}, []), self.list_routines)
+        self.register(_schema("delete_routine", "Delete a routine.", {"name": name}, ["name"]), self.delete_routine,
+                      confirm=self._confirm_delete_routine)
+        self.register(_schema(
+            "start_job", "Do longer work in the background and tell the owner when it is done: research and compare, collect "
+            "from many pages or files, write a report as a Word document. Use it when it needs many steps, or when they say to do "
+            "it in the background. It can only look things up and write, not change or send anything. Call it at once, without searching first. Not for a quick question.",
+            {"goal": {"type": "string", "description": "The whole order in the owner's language, with every detail they gave, "
+                      "clear without this conversation"}}, ["goal"]), self.start_job)  # no yes needed: it has fewer tools than the chat, and none of those needs one
+        self.register(_schema("stop_jobs", "Stop all work in the background.", {}, []), self.stop_jobs)
+        if self.computer and "Documents" in self.computer.folders:
+            self.register(_schema(
+                "write_document", "Write a new Word document in the owner's Documents\\9S folder. Never changes an existing file.",
+                {"title": {"type": "string"}, "text": {"type": "string", "description": "The whole text, in simple Markdown"}},
+                ["title", "text"]), self.write_document)
+
+    def _routine_words(self, r: dict) -> str:
+        return self.routines.describe(r, self.turn.arabic)
+
+    def _confirm_routine(self, name: str, steps: list, at: str = "", days: list | None = None) -> str:
+        draft = {"name": name, "steps": self.routines.check(steps, self.computer), "at": at, "days": ",".join(days or [])}
+        return self._say("حفظ روتين ", "Save the routine ") + self._routine_words(draft)
+
+    async def save_routine(self, name: str, steps: list, at: str = "", days: list | None = None) -> str:
+        try:
+            checked = await asyncio.to_thread(self.routines.check, steps, self.computer)
+            r = self.routines.save(name, checked, at, days)
+        except ValueError as exc:
+            return f"Error: the routine was NOT saved: {exc}"
+        words = self._routine_words(r)
+        self.turn.receipts = [x for x in self.turn.receipts if not x.startswith(f"📋 {r['name']}")]
+        self.turn.receipts.append(f"📋 {words}")
+        start = f"It starts by itself{self.routines.when(r, False)}." if r["at"] else f"It starts when the owner says “{r['name']}”."
+        return f"Saved. The app shows its steps under your answer, so don't repeat them. {start}"
+
+    async def run_routine(self, name: str) -> str:
+        r = self.routines.find(name)
+        return await self.start_routine(r) if r else "Error: no routine with that name. " + await self.list_routines()
+
+    async def start_routine(self, r: dict) -> str:
+        """Does the steps, and says what was done, in the routine's language."""
+        arabic, worker = is_arabic(r["name"]), self.fresh()
+        worker.turn = Turn(channel="routine", arabic=arabic, asked=r["name"])
+        lines = []
+        for s in r["steps"]:
+            words, call = self.routines.step_words(s, arabic), self.routines.call(s)
+            result = ""
+            if call:
+                result = await worker.run(*call)
+            elif s["do"] == "quiet":
+                self.alerts.be_quiet(s["minutes"])
+            elif s["do"] == "ask":
+                try:
+                    self.jobs.add(s["what"], arabic, r["name"])
+                    continue  # its answer comes by itself
+                except ValueError as exc:
+                    result = f"Error: {exc}"
+            else:
+                lines.append(s["what"])
+                continue
+            lines.append(f"✗ {words}: {result.removeprefix('Error: ')}" if result.startswith("Error") else f"✓ {words}")
+        return "\n".join(lines)
+
+    async def list_routines(self) -> str:
+        return "\n".join(self.routines.describe(r) + ("" if r["enabled"] else " (off)") for r in self.routines.all()) or "No routines yet."
+
+    def _confirm_delete_routine(self, name: str) -> str:
+        r = self.routines.find(name)
+        return self._say(f"مسح روتين «{r['name']}»", f"Delete the routine “{r['name']}”") if r else ""
+
+    async def delete_routine(self, name: str) -> str:
+        r = self.routines.find(name)
+        return "Deleted." if r and self.routines.delete(r["id"]) else "Error: no routine with that name."
+
+    async def start_job(self, goal: str) -> str:
+        try:
+            self.jobs.add(goal, self.turn.arabic)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        self.turn.receipts.append(self._say(f"⚙️ بشتغل في الخلفية: {goal[:150]}", f"⚙️ Working in the background: {goal[:150]}"))
+        return "Started. The result comes to the chat by itself. Say in one short sentence that you are on it; don't do it yourself now."
+
+    async def stop_jobs(self) -> str:
+        return f"Stopped {self.jobs.stop()} jobs."
+
+    @property
+    def writing_folder(self):
+        """Where new documents go, or None."""
+        home = self.computer.folders.get("Documents") if self.computer else None
+        return home / "9S" if home else None
+
+    async def write_document(self, title: str, text: str) -> str:
+        if not str(text).strip() or "[hidden" in text:
+            return "Error: the text is empty or has something hidden for safety in it."
+        path = self.computer.short(await asyncio.to_thread(save_document, self.writing_folder, str(title)[:80], str(text)))
+        self.turn.receipts.append(f"📄 {path}")
+        return f"Saved as {path}."
 
     # ---- studying ----
     def _confirm_study(self, topic: str) -> str:
@@ -697,6 +851,17 @@ class Toolbox:
             return f"Error: the reminder was NOT set: {exc}"
         receipt = ("⏰ اتسجل تذكير " if self.turn.arabic else "⏰ Reminder set ") + \
             self.reminders.describe(r, self.turn.arabic)
+        # "In 20 minutes" is a timer; anything later is worth having on the phone too.
+        if self.can_change_events and not r["event"] and r["due"] - time.time() > SHORT_REMINDER:
+            try:
+                name = await asyncio.to_thread(
+                    self.calendar.create, r["text"], datetime.fromtimestamp(r["due"], self.tz), 15,
+                    repeat=r["repeat"] or "none", alert=0, reminder=True)
+                self.reminders.in_calendar(r["id"], name)
+                receipt += " · 📅 وفي جوجل كالندر" if self.turn.arabic else " · 📅 also in Google Calendar"
+            except Exception as exc:  # the reminder itself is set, and that is what matters
+                log.warning("a reminder couldn't be put in the calendar: %s", exc if isinstance(exc, GoogleError) else type(exc).__name__)
+                receipt += " · ⚠️ بس ما اتضافش في الكالندر" if self.turn.arabic else " · ⚠️ but it isn't in your calendar"
         if receipt not in self.turn.receipts:
             self.turn.receipts.append(receipt)
         return f"Reminder set: {self.reminders.describe(r)}"
@@ -708,8 +873,17 @@ class Toolbox:
         r = self.reminders.cancel(int(reminder_id))
         if not r:
             return "Error: no active reminder with that id. Use list_reminders."
-        self.turn.receipts.append(("🗑️ اتلغى تذكير " if self.turn.arabic else "🗑️ Reminder cancelled ")
-                                  + self.reminders.describe(r, self.turn.arabic))
+        receipt = ("🗑️ اتلغى تذكير " if self.turn.arabic else "🗑️ Reminder cancelled ") + self.reminders.describe(r, self.turn.arabic)
+        if r["event"]:
+            try:
+                if not self.can_change_events:
+                    raise GoogleError("the calendar isn't connected")
+                await asyncio.to_thread(self.calendar.remove, r["event"])
+            except Exception as exc:
+                log.warning("a reminder couldn't be taken out of the calendar: %s", exc if isinstance(exc, GoogleError) else type(exc).__name__)
+                receipt += " · ⚠️ لسه موجود في الكالندر، امسحه من هناك" if self.turn.arabic else \
+                    " · ⚠️ it is still in your calendar, so delete it there"
+        self.turn.receipts.append(receipt)
         return f"Cancelled: {self.reminders.describe(r)}"
 
     async def search_memory(self, query: str) -> str:
@@ -723,7 +897,151 @@ class Toolbox:
             out.append(f"[{when}] {m['role']}: {m['content'][:400]}")
         return "\n".join(out)
 
-    async def add_calendar_event(self, title: str, start: str, minutes: int = 60, place: str = "") -> str:
+    @property
+    def can_change_events(self) -> bool:
+        return isinstance(self.calendar, OwnCalendar)
+
+    def _start(self, text: str) -> date | datetime:
+        """A time, or a day for something that takes the whole day."""
+        text = str(text).strip()
+        try:
+            if re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+                return date.fromisoformat(text)
+            t = datetime.fromisoformat(text)
+        except ValueError:
+            raise GoogleError("give the start as 'YYYY-MM-DD HH:MM', or 'YYYY-MM-DD' for the whole day.") from None
+        return t.astimezone(self.tz) if t.tzinfo else t.replace(tzinfo=self.tz)
+
+    def _event_words(self, title: str, start: date | datetime, minutes: int | None = None, place: str = "") -> str:
+        title = f"«{' '.join(title.split())[:150]}»" if self.turn.arabic else f"“{' '.join(title.split())[:150]}”"
+        if isinstance(start, datetime):
+            when = self.reminders.when(start.timestamp(), self.turn.arabic)
+            if minutes:
+                end = datetime.fromtimestamp(start.timestamp() + minutes * 60, self.tz)
+                when += f"-{end:%H:%M}" if end.date() == start.date() else f" → {end:%Y-%m-%d %H:%M}"
+        else:
+            noon = datetime(start.year, start.month, start.day, 12, tzinfo=self.tz)
+            when = self.reminders.when(noon.timestamp(), self.turn.arabic)[:-6] + (" (اليوم كله)" if self.turn.arabic else " (all day)")
+        return f"{title} · {when}" + (f" · {' '.join(place.split())[:100]}" if place else "")
+
+    def _known_words(self, e: dict) -> str:
+        minutes = None if e["all_day"] else int((e["end"] - e["start"]).total_seconds() // 60)
+        return self._event_words(e["title"], e["start"], minutes, e["place"])
+
+    def _new_event(self, title: str, start: str, minutes=60, place: str = "", repeat: str = "none", until: str = "",
+                   alert_minutes=15) -> dict:
+        """Checked values, used both for the question and for adding it."""
+        if not str(title or "").strip():
+            raise GoogleError("give the event a title.")
+        begin, now = self._start(start), datetime.now(self.tz)
+        if (begin < now - timedelta(hours=1)) if isinstance(begin, datetime) else (begin < now.date()):
+            raise GoogleError(f"that is in the past. Now it is {self.reminders.when(now.timestamp())}.")
+        repeat = str(repeat or "none").lower()
+        if repeat not in REPEATS:
+            raise GoogleError(f"repeat must be one of: {', '.join(REPEATS)}.")
+        last = None
+        if until:
+            last = self._start(str(until)[:10])
+            if last < (begin.date() if isinstance(begin, datetime) else begin):
+                raise GoogleError("until is before the start.")
+        alert = 15 if alert_minutes is None else max(0, min(int(alert_minutes), 40320))
+        return {"title": " ".join(str(title).split())[:300], "start": begin, "minutes": max(5, min(int(minutes or 60), 30 * 1440)),
+                "place": str(place or "")[:300], "repeat": repeat, "until": last,
+                "alert": alert if isinstance(begin, datetime) else None}
+
+    def _new_event_words(self, e: dict) -> str:
+        words = self._event_words(e["title"], e["start"], e["minutes"], e["place"])
+        if e["repeat"] != "none":
+            words += " · " + ({"daily": "كل يوم", "weekly": "كل أسبوع", "monthly": "كل شهر", "yearly": "كل سنة"}[e["repeat"]]
+                              if self.turn.arabic else {"daily": "every day", "weekly": "every week", "monthly": "every month",
+                                                        "yearly": "every year"}[e["repeat"]])
+            if e["until"]:
+                words += (" لحد " if self.turn.arabic else " until ") + f"{e['until']:%Y-%m-%d}"
+        return words
+
+    def _confirm_add_event(self, **args) -> str:
+        return ("إضافة في جوجل كالندر: " if self.turn.arabic else "Add to Google Calendar: ") + \
+            self._new_event_words(self._new_event(**args))
+
+    async def add_calendar_event(self, title: str, start: str, minutes: int = 60, place: str = "", repeat: str = "none",
+                                 until: str = "", alert_minutes: int = 15) -> str:
+        if not self.can_change_events:
+            return self._event_link(title, start, minutes, place)
+        e = self._new_event(title, start, minutes, place, repeat, until, alert_minutes)
+        begin, words = e["start"], self._new_event_words(e)
+        day = begin.date() if isinstance(begin, datetime) else begin
+        self.calendar.refresh()
+        try:
+            that_day = await asyncio.to_thread(self.calendar.events, day)
+        except GoogleError:
+            that_day = []  # adding it gives the clearer message
+        if any(x["title"] == e["title"] and x["start"] == begin for x in that_day):  # the AI sometimes calls a tool twice
+            return f"Already in the calendar: {words}"
+        try:
+            await asyncio.to_thread(lambda: self.calendar.create(**e))
+        except Unsure:
+            raise
+        except GoogleError as exc:
+            log.warning("an event couldn't be added, giving a link: %s", exc)
+            if e["repeat"] != "none" or not isinstance(begin, datetime):
+                raise
+            return f"Google refused: {exc} " + self._event_link(title, f"{begin:%Y-%m-%d %H:%M}", minutes, place)
+        receipt = ("📅 اتضاف في جوجل كالندر: " if self.turn.arabic else "📅 Added to Google Calendar: ") + words
+        if isinstance(begin, datetime):
+            end = begin + timedelta(minutes=e["minutes"])
+            same_time = [x["title"] for x in that_day if not x["all_day"] and not x["reminder"] and x["start"] < end and x["end"] > begin]
+            if same_time:  # only for the owner: titles can come from other people
+                receipt += (" · ⚠️ في نفس الوقت: " if self.turn.arabic else " · ⚠️ at the same time as: ") + \
+                    ", ".join(" ".join(t.split())[:60] for t in same_time[:3])
+        self.turn.receipts.append(receipt)
+        return f"Added to the calendar: {words}"
+
+    def _changed_event(self, event_id, title: str = "", start: str = "", minutes=None, place: str | None = None,
+                       whole_series: bool = False) -> tuple[dict, dict]:
+        old = self.calendar.check_change(event_id).event
+        new = {"title": " ".join(str(title or "").split())[:300], "start": self._start(start) if start else None,
+               "minutes": max(5, min(int(minutes), 30 * 1440)) if minutes else None,
+               "place": None if place is None else str(place)[:300], "whole_series": bool(whole_series) and old["repeats"]}
+        if new["start"] is not None and not isinstance(new["start"], datetime) and not old["all_day"]:
+            # only the day was given, so the time of the day stays
+            new["start"] = datetime.combine(new["start"], old["start"].timetz())
+        elif old["all_day"] and isinstance(new["start"], datetime) and not new["minutes"]:
+            new["minutes"] = 60
+        if not any((new["title"], new["start"], new["minutes"], new["place"] is not None)):
+            raise GoogleError("say what should change.")
+        return old, new
+
+    def _series_words(self, whole: bool, repeats: bool) -> str:
+        if not repeats:
+            return ""
+        if whole:
+            return " · كل المرات" if self.turn.arabic else " · all of them"
+        return " · المرة دي بس" if self.turn.arabic else " · only this one"
+
+    def _confirm_change_event(self, **args) -> str:
+        old, new = self._changed_event(**args)
+        length = new["minutes"] or (None if old["all_day"] else int((old["end"] - old["start"]).total_seconds() // 60))
+        after = self._event_words(new["title"] or old["title"], new["start"] or old["start"], length,
+                                  old["place"] if new["place"] is None else new["place"])
+        return (f"تعديل في الكالندر: {self._known_words(old)} ← {after}" if self.turn.arabic
+                else f"Change in the calendar: {self._known_words(old)} → {after}") + \
+            self._series_words(new["whole_series"], old["repeats"])
+
+    async def change_calendar_event(self, **args) -> str:
+        _, new = self._changed_event(**args)
+        await asyncio.to_thread(lambda: self.calendar.change(args["event_id"], **new))
+        return "Changed in the calendar."
+
+    def _confirm_delete_event(self, event_id: int, whole_series: bool = False) -> str:
+        e = self.calendar.check_change(event_id).event
+        return ("مسح من الكالندر: " if self.turn.arabic else "Delete from the calendar: ") + self._known_words(e) + \
+            self._series_words(bool(whole_series), e["repeats"])
+
+    async def delete_calendar_event(self, event_id: int, whole_series: bool = False) -> str:
+        await asyncio.to_thread(self.calendar.delete, event_id, bool(whole_series))
+        return "Deleted from the calendar."
+
+    def _event_link(self, title: str, start: str, minutes: int = 60, place: str = "") -> str:
         try:
             begin = datetime.fromisoformat(str(start).strip()).replace(tzinfo=None)
         except ValueError:
@@ -742,8 +1060,11 @@ class Toolbox:
         except ValueError:
             return "Error: give the day as YYYY-MM-DD."
         days = max(1, min(int(days or 1), 90))
+        if self.can_change_events:
+            self.calendar.refresh()
         events = await asyncio.to_thread(self.calendar.events, first, days, query or "")
-        lines = [self.calendar.describe(e) for e in events[:60]]
+        lines = [(f"[id {e['id']}] " if "id" in e else "") + self.calendar.describe(e) + (" · repeats" if e.get("repeats") else "")
+                 + (" · one of your reminders (cancel it with cancel_reminder)" if e["reminder"] else "") for e in events[:60]]
         more = f"\n(and {len(events) - 60} more)" if len(events) > 60 else ""
         return f"{days} day(s) from {first:%A %Y-%m-%d}:\n" + ("\n".join(lines) or "No events.") + more
 

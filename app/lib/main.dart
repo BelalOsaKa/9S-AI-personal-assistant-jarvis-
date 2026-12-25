@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 
 import 'avatar.dart';
 import 'chat_page.dart';
+import 'hud.dart';
 import 'knowledge_page.dart';
 import 'lists.dart';
+import 'routines_page.dart';
 import 'settings.dart';
 import 'settings_page.dart';
 import 'shell.dart';
@@ -63,6 +65,7 @@ class _HomeState extends State<Home> {
     (Icons.alarm_rounded, 'Reminders'),
     (Icons.bookmark_border_rounded, 'Memory'),
     (Icons.school_outlined, 'Knowledge'),
+    (Icons.bolt_outlined, 'Routines'),
     (Icons.tune_rounded, 'Settings'),
   ];
 
@@ -82,12 +85,17 @@ class _HomeState extends State<Home> {
       if (_page == 1) RemindersPage(widget.store),
       if (_page == 2) MemoryPage(widget.store, say: _say),
       if (_page == 3) KnowledgePage(widget.store),
-      if (_page == 4) SettingsPage(widget.store, widget.talk, widget.avatar),
+      if (_page == 4) RoutinesPage(widget.store, say: _say),
+      if (_page == 5) SettingsPage(widget.store, widget.talk, widget.avatar),
     ]);
     return Scaffold(
       body: SafeArea(
         child: wide
-            ? Row(children: [_sidebar(), const VerticalDivider(width: 1), Expanded(child: body)])
+            ? Row(children: [
+                _rail(),
+                const VerticalDivider(width: 1),
+                Expanded(child: Stack(children: [const Positioned.fill(child: HudBackdrop()), Positioned.fill(child: body)])),
+              ])
             : Column(children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
@@ -114,35 +122,58 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Widget _sidebar() => Container(
-        width: 212,
+  Widget _rail() => Container(
+        width: 92,
         color: Nine.side,
-        padding: const EdgeInsets.fromLTRB(12, 22, 12, 16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Padding(padding: EdgeInsets.only(left: 12), child: _Mark(size: 26)),
-          const SizedBox(height: 22),
-          OutlinedButton.icon(
-              onPressed: _newChat, icon: const Icon(Icons.add_rounded, size: 18), label: const Text('New chat')),
+        padding: const EdgeInsets.fromLTRB(6, 18, 6, 12),
+        // It scrolls when the window is very low.
+        child: Column(children: [
+          const _Mark(size: 24),
           const SizedBox(height: 14),
-          for (final (i, (icon, name)) in _pages.indexed)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: TextButton.icon(
-                onPressed: () => setState(() => _page = i),
-                style: TextButton.styleFrom(
-                  alignment: Alignment.centerLeft,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
-                  foregroundColor: i == _page ? Nine.sand : Nine.muted,
-                  backgroundColor: i == _page ? Nine.panel : null,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                icon: Icon(icon, size: 18),
-                label: Text(name),
-              ),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _RailButton(Icons.add_rounded, 'New chat', onPressed: _newChat),
+                const Padding(padding: EdgeInsets.symmetric(vertical: 8, horizontal: 14), child: Divider()),
+                for (final (i, (icon, name)) in _pages.indexed)
+                  _RailButton(icon, name, chosen: i == _page, onPressed: () => setState(() => _page = i)),
+              ]),
             ),
-          const Spacer(),
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: _Status(widget.store)),
+          ),
+          const SizedBox(height: 8),
+          _Status(widget.store, small: true),
         ]),
+      );
+}
+
+class _RailButton extends StatelessWidget {
+  const _RailButton(this.icon, this.name, {required this.onPressed, this.chosen = false});
+
+  final IconData icon;
+  final String name;
+  final VoidCallback onPressed;
+  final bool chosen;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: TextButton(
+          onPressed: onPressed,
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            foregroundColor: chosen ? Nine.sand : Nine.muted,
+            backgroundColor: chosen ? Nine.sand.withValues(alpha: .10) : null,
+            shape: CutCorners(cut: 7, side: BorderSide(color: chosen ? Nine.sand.withValues(alpha: .45) : Colors.transparent)),
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 20),
+            const SizedBox(height: 4),
+            Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: hudText.copyWith(fontSize: 11, letterSpacing: .4, color: chosen ? Nine.sand : Nine.muted)),
+          ]),
+        ),
       );
 }
 
@@ -153,13 +184,16 @@ class _Mark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text('9S',
-      style: TextStyle(fontSize: size, fontWeight: FontWeight.w600, letterSpacing: size / 8, color: Nine.sand));
+      style: TextStyle(fontSize: size, fontWeight: FontWeight.w600, letterSpacing: size / 8, color: Nine.sand, shadows: const [
+        Shadow(color: Color(0xAAFF7A00), blurRadius: 14),
+      ]));
 }
 
 class _Status extends StatelessWidget {
-  const _Status(this.store);
+  const _Status(this.store, {this.small = false});
 
   final NinesStore store;
+  final bool small; // under the page buttons
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -173,10 +207,21 @@ class _Status extends StatelessWidget {
             Link.offline => (Nine.danger, 'Offline'),
             Link.locked => (Nine.danger, 'Password needed'),
           };
+          final dot = Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle));
+          if (small) {
+            return Tooltip(
+              message: store.problem,
+              child: Column(children: [
+                dot,
+                const SizedBox(height: 5),
+                Text(text, textAlign: TextAlign.center, maxLines: 2, style: hudText.copyWith(fontSize: 10.5, letterSpacing: .3)),
+              ]),
+            );
+          }
           return Tooltip(
             message: store.problem,
             child: Row(children: [
-              Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+              dot,
               const SizedBox(width: 9),
               Flexible(
                   child: Text(text,

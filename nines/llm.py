@@ -19,6 +19,8 @@ from .safety import Redactor
 
 log = logging.getLogger("nines.llm")
 
+CONNECT_SECONDS = 4  # without internet, connecting hangs; with it, even a weak one is quicker
+OFFLINE_SECONDS = 20  # after that, the natural voice is tried again
 SLOW_SECONDS = 20  # give up on a stuck model after this long, if another one can answer
 SLOW_SPOKEN_SECONDS = 7  # the same when someone is waiting to hear the answer
 SLOW_PICTURE_SECONDS = 15  # pictures take longer to understand
@@ -40,6 +42,10 @@ class Unavailable(LLMError):
         self.retry_after = retry_after
 
 
+class NoConnection(LLMError):
+    """The provider's computer can't be reached, so its other models can't either."""
+
+
 class Blocked(LLMError):
     """The AI's own filter refused this message. The model itself is fine."""
 
@@ -49,6 +55,9 @@ class AllFailed(LLMError):
 
     def __init__(self, errors: list[LLMError]):
         super().__init__("All AI providers failed: " + " | ".join(map(str, errors)))
+        # The owner's own computer (Ollama) says nothing about the internet.
+        away = [e for e in errors if not str(e).startswith("ollama")]
+        self.offline = bool(away) and all(isinstance(e, NoConnection) for e in away)
         self.blocked = any(isinstance(e, Blocked) for e in errors)
         self.reason = "\n".join("- " + ": ".join(str(e).split(": ")[:2]) for e in errors)
 
@@ -120,7 +129,9 @@ class Provider:
             # wait_for limits the whole request; httpx alone only limits each pause in it.
             resp = await asyncio.wait_for(client.post(
                 f"{self.base_url}/chat/completions", json=payload, headers=headers,
-                timeout=timeout), timeout)
+                timeout=httpx.Timeout(timeout, connect=CONNECT_SECONDS)), timeout)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise NoConnection(f"{label}: no connection") from exc
         except (TimeoutError, httpx.TimeoutException) as exc:
             # Too slow to talk with can still be fine for typing, so that is a short rest.
             raise Unavailable(f"{label}: too slow", REST_SECONDS if timeout >= SLOW_SECONDS else 60) from exc
@@ -168,6 +179,12 @@ class Router:
         self.orders = {"smart": smart_order, "fast": fast_order}
         self.client = client or httpx.AsyncClient()
         self.redactor = Redactor()
+        self._offline_until = 0.0
+
+    @property
+    def offline(self) -> bool:
+        """There was no internet a moment ago."""
+        return time.monotonic() < self._offline_until
 
     def available(self) -> list[str]:
         return [n for n, models in self.providers.items() if any(p.enabled for p in models)]
@@ -190,11 +207,19 @@ class Router:
         models = sorted(models, key=lambda p: not p.ready)
         slow = SLOW_SECONDS if not spoken else SLOW_PICTURE_SECONDS if picture else SLOW_SPOKEN_SECONDS
         errors: list[LLMError] = []
+        unreachable: set[str] = set()
         for i, provider in enumerate(models):
+            if provider.base_url in unreachable:
+                continue
             last = i == len(models) - 1
             timeout = 180.0 if provider.name == "ollama" else 90.0 if last else slow
             try:
-                return await provider.chat(self.client, messages, tools, timeout)
+                reply = await provider.chat(self.client, messages, tools, timeout)
+                self._offline_until = 0.0
+                return reply
+            except NoConnection as exc:  # no rest for it: the internet can be back any moment
+                unreachable.add(provider.base_url)
+                errors.append(exc)
             except Unavailable as exc:
                 provider.cooldown_until = time.monotonic() + exc.retry_after
                 errors.append(exc)
@@ -205,7 +230,10 @@ class Router:
                 errors.append(exc if isinstance(exc, LLMError) else LLMError(
                     f"{provider.name} ({provider.model}): no connection: {type(exc).__name__} {exc}"))
             log.warning("model failed, trying next: %s", errors[-1])
-        raise AllFailed(errors)
+        failed = AllFailed(errors)
+        if failed.offline:
+            self._offline_until = time.monotonic() + OFFLINE_SECONDS
+        raise failed
 
     async def aclose(self) -> None:
         await self.client.aclose()

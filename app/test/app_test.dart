@@ -73,7 +73,9 @@ class FakeApi extends NinesApi {
   }
 
   @override
-  Future<({String text, bool named})> hear(Uint8List sound, {String voice = ''}) async => (text: words, named: named);
+  Future<({String text, bool named})> hear(Uint8List sound, {String voice = ''}) async =>
+      deaf == null ? (text: words, named: named) : throw deaf!;
+  Exception? deaf; // speech can't be understood
 
   @override
   Future<List<Reminder>> reminders() async => [Reminder(id: 1, text: 'أذاكر فيزيا', due: DateTime(2030, 1, 1, 20))];
@@ -84,6 +86,26 @@ class FakeApi extends NinesApi {
         const Fact(2, 'Keep answers short', topic: 'rule'),
         const Fact(3, 'An old one'),
       ];
+  final List<String> done = [];
+  @override
+  Future<Doings> doings() async => (
+        routines: const [Routine(1, 'Study mode', '(every day at 17:00): volume 20%', timed: true)],
+        jobs: const [
+          Job(2, 'Compare laptops', status: 'working'),
+          Job(1, 'تقرير عن الطاقة', result: 'x', file: r'Documents\9S\x.docx')
+        ],
+        step: 'Web search',
+        alerts: const {'battery': true, 'dates': true},
+      );
+  @override
+  Future<void> runRoutine(int id) async => done.add('run $id');
+  @override
+  Future<void> switchRoutine(int id, bool on) async => done.add('switch $id $on');
+  @override
+  Future<void> deleteJob(int id) async => done.add('stop $id');
+  @override
+  Future<void> switchAlert(String kind, bool on) async => done.add('$kind $on');
+
   final List<String> studied = [];
   final Map<int, int> updates = {};
   @override
@@ -220,7 +242,9 @@ class TestAvatar extends Avatar {
 
 /// With the voice of Windows, so nothing has to be loaded.
 AppSettings tempSettings() =>
-    AppSettings(File('${Directory.systemTemp.createTempSync('nines').path}/settings.json'))..voice = '';
+    AppSettings(File('${Directory.systemTemp.createTempSync('nines').path}/settings.json'))
+      ..voice = ''
+      ..moving = false; // or a page never comes to rest
 
 void main() {
   group('reading answers', () {
@@ -667,6 +691,18 @@ void main() {
       expect(shell.notes, isEmpty);
     });
 
+    test('says aloud why it did not understand', () async {
+      api.deaf = const ApiException(502, "I can't reach the internet.");
+      port.event('wake');
+      port.event('heard', Uint8List(4));
+      await settle();
+      expect([talk.state, talk.problem], [TalkState.speaking, "I can't reach the internet."]);
+      expect(port.said.single.text, "I can't reach the internet.");
+      port.event('spoken');
+      expect(talk.state, TalkState.quiet); // and it doesn't listen again by itself
+      expect(api.received, isEmpty);
+    });
+
     test('hides when told to, and comes back when called', () async {
       Future<void> hear(String words, {bool named = true}) async {
         api
@@ -781,6 +817,24 @@ void main() {
     await tester.tap(find.text('Update every week').last);
     await tester.pumpAndSettle();
     expect(api.updates, {1: 7});
+
+    tester.view.physicalSize = const Size(420, 1600); // all of it is built
+    await tester.tap(find.text('Routines').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Web search…'), findsOneWidget);
+    expect(find.text('Calendar events'), findsNothing); // not connected
+    await tester.tap(find.byTooltip('Start now'));
+    await tester.tap(find.byType(Switch).first);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byTooltip('Stop'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Battery is low'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Battery is low'));
+    await tester.pumpAndSettle();
+    expect(api.done, ['run 1', 'switch 1 false', 'stop 2', 'battery false']);
     tester.view.reset();
     store.dispose();
   });

@@ -54,7 +54,7 @@ async def collect(tools, now: datetime) -> str:
     if tools.calendar:
         try:
             events = await asyncio.to_thread(tools.calendar.events, now.date())
-            text = "\n".join(tools.calendar.describe(e) for e in events) or "(nothing today)"
+            text = "\n".join(tools.calendar.describe(e) for e in events if not e.get("reminder")) or "(nothing today)"
         except Exception as exc:
             text = _problem("calendar", exc)
         parts.append(f"CALENDAR TODAY\n{text}")

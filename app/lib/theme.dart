@@ -1,30 +1,32 @@
 import 'package:flutter/material.dart';
 
-/// 9S's look: near-black, warm sand, thin lines.
+import 'hud.dart';
+
+/// 9S's look: black glass, amber light, thin lines.
 abstract final class Nine {
-  static const bg = Color(0xFF0E0F12);
-  static const side = Color(0xFF121317);
-  static const panel = Color(0xFF181A1F);
-  static const line = Color(0xFF282B33);
-  static const text = Color(0xFFE8E6E1);
-  static const muted = Color(0xFF9A9CA3);
-  static const sand = Color(0xFFD9C9A3);
-  static const mine = Color(0xFF24272E);
-  static const danger = Color(0xFFE88A7B);
-  static const good = Color(0xFF9CC5A1);
+  static const bg = Color(0xFF050302);
+  static const side = Color(0xFF0A0604);
+  static const panel = Color(0xFF150D07);
+  static const line = Color(0xFF3D2715);
+  static const text = Color(0xFFF7EBDD);
+  static const muted = Color(0xFFB59678);
+  static const sand = Color(0xFFFFAA45);
+  static const mine = Color(0xFF2B1A0C);
+  static const danger = Color(0xFFFF7A66);
+  static const good = Color(0xFF9FD6A4);
 
   static const arabicFonts = ['Segoe UI', 'Noto Sans Arabic', 'Noto Naskh Arabic', 'Noto Sans'];
 
   static ThemeData theme() {
     final scheme = ColorScheme.fromSeed(seedColor: sand, brightness: Brightness.dark).copyWith(
       primary: sand,
-      onPrimary: const Color(0xFF15161A),
+      onPrimary: const Color(0xFF1A0E04),
       surface: bg,
       onSurface: text,
       error: danger,
       outline: line,
     );
-    final rounded = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
+    const rounded = CutCorners(cut: 8);
     return ThemeData(
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
@@ -39,16 +41,16 @@ abstract final class Nine {
         trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? sand : panel),
         trackOutlineColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? sand : muted),
       ),
-      dialogTheme: DialogThemeData(backgroundColor: panel, shape: rounded),
+      dialogTheme: const DialogThemeData(backgroundColor: panel, shape: CutCorners(cut: 14, side: BorderSide(color: line))),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: panel,
         hintStyle: const TextStyle(color: muted),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: line)),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: line)),
         enabledBorder:
-            OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: line)),
+            OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: line)),
         focusedBorder:
-            OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: sand)),
+            OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: const BorderSide(color: sand)),
       ),
     );
   }
