@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 
 import httpx
@@ -57,9 +58,41 @@ def test_quickest_gemini_model_first_then_the_others():
     assert asked == ["/v1beta/models/quick:generateContent", "/v1beta/models/smart:generateContent"]
 
 
-def test_groq_is_preferred():
-    s = make_speech(lambda r: httpx.Response(200, json={"text": " hello"}), "gemini", "groq")
-    assert run(s.transcribe(WAV)) == ("hello", False)
+def test_groq_helps_out():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        return httpx.Response(200, json={"text": " hello"}) if "audio" in request.url.path else httpx.Response(429)
+
+    assert run(make_speech(handler, "gemini", "groq").transcribe(WAV)) == ("hello", False)
+    assert "quick" in asked[0] and len(asked) == 2
+
+
+def test_the_instruction_does_not_mention_the_name():
+    """With it, the model wrote "9S, turn on the lights" for the sound of a fan."""
+    assert not re.search(r"9|nine", speech.PROMPT, re.I)
+
+
+@pytest.mark.parametrize("said", [
+    {"text": "Thank you for watching."}, {"text": "شكراً على المشاهدة"}, {"text": "اشتركوا في القناة"},
+    {"text": "Colossos", "language": "Portuguese"}, {"text": "أبوه", "language": "Arabic", "segments": [{"avg_logprob": -1.2}]}])
+def test_words_made_up_from_noise_are_dropped(said):
+    s = make_speech(lambda r: httpx.Response(200, json=said), "groq")
+    assert run(s.transcribe(WAV)) == ("", False)
+
+
+def test_thanks_and_unsure_words_that_another_model_understands():
+    clear = {"text": "Thank you", "language": "English", "segments": [{"avg_logprob": -0.3}]}
+    assert run(make_speech(lambda r: httpx.Response(200, json=clear), "groq").transcribe(WAV)) == ("Thank you", False)
+
+    def handler(request):
+        if "audio" in request.url.path:
+            return httpx.Response(200, json={"text": "you"})
+        return httpx.Response(503) if "quick" in request.url.path else heard("افتح الوورد")
+
+    assert run(make_speech(handler, "gemini", "groq").transcribe(WAV)) == ("افتح الوورد", False)
+    assert run(make_speech(lambda r: heard("NOTHING\n"), "gemini").transcribe(WAV)) == ("", False)
 
 
 def test_a_slow_model_gets_competition(monkeypatch):

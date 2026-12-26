@@ -23,6 +23,7 @@ class AppSettings {
         ..password = data['password'] as String? ?? ''
         ..brainFolder = data['brainFolder'] as String? ?? ''
         ..wakeWord = data['wakeWord'] as bool? ?? false
+        ..keepListening = data['keepListening'] as bool? ?? true
         ..speakAnswers = data['speakAnswers'] as bool? ?? true
         ..voice = data['voice'] as String? ?? 'Charon'
         ..avatar = data['avatar'] as bool? ?? true
@@ -43,6 +44,7 @@ class AppSettings {
   String password = '';
   String brainFolder = ''; // where the 9S project is, if it runs on this computer
   bool wakeWord = false; // listen for "9S" all the time
+  bool keepListening = true; // after an answer, until the user says that this was all
   bool speakAnswers = true; // read the answer aloud when the question was spoken
   String voice = 'Charon'; // a natural voice, or '' for the one of Windows
   bool avatar = true; // the character on the desktop
@@ -60,6 +62,7 @@ class AppSettings {
         'password': password,
         'brainFolder': brainFolder,
         'wakeWord': wakeWord,
+        'keepListening': keepListening,
         'speakAnswers': speakAnswers,
         'voice': voice,
         'avatar': avatar,

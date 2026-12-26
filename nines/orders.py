@@ -66,7 +66,19 @@ _WANTS_ACTION = re.compile(
     r"(?:open|launch|start|close|play|pause|mute|unmute|lock|restart|reboot|shut ?down|turn (?:off|on|up|down)|delete|remove"
     r"|click|double click|press|tap|type|scroll|move|rename|take a screen ?shot|create a folder|make a folder"
     r"|افتح(?:لي)?|شغل(?:ي|لي)?|اقفل|وقف|وطي|علي الصوت|ارفع|اكتم|امسح|احذف|انقل|سمي|غير اسم|خد سكرين|صور الشاشه"
-    r"|دوس|اضغط|انقر|كليك|سكرول|اعمل(?:ي|لي)? فولدر|اطفي|دور علي)(?: |$)")
+    r"|دوس|اضغط|انقر|كليك|سكرول|اعمل(?:ي|لي)? فولدر|اطفي|دور علي"
+    r"|تفتح(?:لي)?|تشغل(?:ي|لي)?|تقفل(?:لي)?|تمسح(?:لي)?|تنقل(?:لي)?|توطي|تعلي الصوت)(?: |$)")
+# Also orders that may need no tool, such as "write me a poem". They only count if the answer says that something was done.
+_ANY_ORDER = re.compile(
+    r"(?:write|create|make|add|put|send|remind|set|save|copy|paste|turn|show me|bring|switch|go to|find|search|look for|order|call|cancel|change"
+    r"|اكتب(?:لي)?|ضيف(?:لي)?|حط(?:لي)?|ابعت(?:لي)?|فكرني|اعمل(?:ي|لي)?|احفظ|انسخ|وريني|هات(?:لي)?|روح|ابحث|دور(?:لي)?|الغي|غير|خلي|رتب|نظم|جهز(?:لي)?"
+    r"|تكتب(?:لي)?|تضيف(?:لي)?|تحط(?:لي)?|تبعت(?:لي)?|تفكرني|تعمل(?:ي|لي)?|تدور(?:لي)?|تجيب(?:لي)?)(?: |$)")
+_ASKED_NICELY = re.compile(
+    r"^(?:(?:i|we) (?:want|need|d like|would like) (?:you )?to|would you(?: mind)?|could you|can you|let s|go ahead and|just|now|then|and|also|sir"
+    r"|انا|عايزك|عاوزك|عايز|عاوز|محتاجك|محتاج|اريدك ان|اريد ان|ياريت|يا ريت|ينفع|تقدر|ممكن|بقولك|بص|طب|طيب|كده|دلوقتي|بعد كده|وبعدين|و|لو سمحت|من فضلك|معلش) ")
+_SAYS_DONE = re.compile(
+    r"\b(?:done|opened|added|sent|saved|created|moved|deleted|removed|changed|scheduled|copied|turned (?:on|off)|right away|on it|i (?:will|ll) do)\b"
+    r"|(?<!\w)(?:تم|حاضر|من عيني|خلصت|فتحت|ضفت|بعت|حفظت|عملت|نقلت|مسحت|غيرت|شغلت|قفلت|كتبت|اتعمل|اتبعت|اتحفظ|ه?(?:فتح|ضيف|بعت|عمل)لك)\w*")
 ACTIONS = {"open_app", "open_website", "set_volume", "control_media", "take_screenshot", "computer_power", "open_file",
            "create_folder", "move_file", "delete_file", "click", "type_text", "press_key", "scroll", "close_window",
            "use_window", "run_routine", "save_routine", "start_job", "write_document", "study_topic"}
@@ -109,8 +121,53 @@ def needs_screen(text: str) -> bool:
     return _NEEDS_SCREEN.match(_plain(text)) is not None
 
 
+def _order(text: str) -> str:
+    """Without "I want you to" and the like."""
+    said = _plain(text)
+    while (shorter := _ASKED_NICELY.sub("", said)) != said:
+        said = shorter
+    return said
+
+
 def wants_action(text: str) -> bool:
-    return _WANTS_ACTION.match(_plain(text)) is not None
+    return _WANTS_ACTION.match(_order(text)) is not None
+
+
+def is_order(text: str) -> bool:
+    return wants_action(text) or _ANY_ORDER.match(_order(text)) is not None
+
+
+def says_done(answer: str) -> bool:
+    return _SAYS_DONE.search(_plain(answer)) is not None
+
+
+# What the owner has to say for a tool to work without asking them again. Their own words only.
+_REMOVE = r"\b(?:delete|remove|erase|trash|get rid of|clean (?:up|out)|clear)\b|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:امسح|مسح|احذف|حذف|شيل)(?:ل[يه]|ه|ها|هم)?(?!\w)"
+_CANCEL = _REMOVE + r"|\b(?:cancel|drop)\b|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:الغي|لغي|كنسل)(?:ه|ها|هم)?(?!\w)"
+_OPENING = r"\b(?:open|launch|start|run|go to|play|show|put on|watch|listen|use|search)\b|(?<!\w)(?:و|ف)?ت?(?:افتح|فتح|شغل|روح|ادخل|وريني|هات|استخدم|دور|ابحث)(?:لي|ي|ه|ها)?(?!\w)"
+_ORDERED = {tool: re.compile(words) for tool, words in {
+    "delete_file": _REMOVE,
+    "move_file": r"\b(?:move|rename|put|sort|organi[sz]e|tidy|arrange|archive|transfer|call it|name it|change the name)\b"
+                 r"|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:انقل|نقل|سمي|غير|حط|رتب|نظم|ودي)(?:لي|ه|ها|هم)?(?!\w)",
+    "change_calendar_event": r"\b(?:move|change|reschedule|postpone|delay|shift|rename|update|edit|make|push|bring|extend|shorten)\b"
+                             r"|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:انقل|نقل|غير|عدل|اجل|اخر|قدم|خلي|زود|طول|قصر)(?:لي|ه|ها|هم)?(?!\w)",
+    "delete_calendar_event": _CANCEL,
+    "forget": _REMOVE + r"|\bforget\b|(?<!\w)(?:و|ف)?ت?(?:انسي|انسا|نسي)(?:ه|ها)?(?!\w)",
+    "delete_routine": _CANCEL,
+    "computer_power": r"(?<!my )(?<!your )(?<!of )\b(?:sleep|hibernate|lock)\b|(?<!\w)(?:نيم|تنيم|سكون|سليب|اقفل|تقفل)(?!\w)",
+    "add_calendar_event": r"\b(?:add|put|schedule|create|book|save|set|make|note)\b|(?<!\w)(?:و|ف)?ت?(?:ضيف|حط|سجل|اعمل|عمل|احجز|احفظ)(?:لي|ه|ها|هم)?(?!\w)",
+    "study_topic": r"\b(?:study|learn|read about)\b|(?<!\w)(?:و|ف)?ت?(?:ذاكر|ادرس|درس|اتعلم|تعلم)(?!\w)",
+    "open_app": _OPENING, "run_routine": _OPENING,
+}.items()}
+# "Don't delete it", "should I delete it?", "how do I delete it?" are no orders.
+_NO_ORDER = re.compile(r"\b(?:don t|dont|do not|never|without|instead of|(?:should|shall|did|do|can|could|if|when|why|how) (?:i|we|you ever)|how to) (?:\w+ ){0,2}?\w+"
+                       r"|\b(?:هل|ازاي|ليه|لو) \w+")
+
+
+def ordered(tool: str, text: str) -> bool:
+    """The owner told 9S to do what |tool| does, so a second question would only annoy them."""
+    words = _ORDERED.get(tool)
+    return words is not None and words.search(_NO_ORDER.sub(" ", _plain(text))) is not None
 
 
 # Questions about what is on the screen. A picture of it goes to the AI, so only the owner's own words count.

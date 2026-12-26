@@ -221,19 +221,26 @@ def test_adding_needs_no_yes(tmp_path, cal, google):
     assert shown(cal, date(2030, 1, 5)) == [("دكتور الأسنان", "01-05 17:00"), ("Gym", "01-05 17:30")]
 
 
-def test_changing_and_deleting_need_a_yes(tmp_path, cal, google):
+def test_a_whole_series_needs_a_yes(tmp_path, cal, google):
+    cal.create("Gym", at(2030, 1, 1, 18), repeat="weekly")
+    agent, _ = talk(tmp_path, cal, [call("calendar_events", first_day="2030-01-01"),
+                                    call("delete_calendar_event", event_id=1, whole_series=True), completion("OK")])
+    assert "Not done yet" in run(agent.reply("delete the gym")).text and google.store
+
+
+def test_changing_and_deleting(tmp_path, cal, google):
     cal.create("Dentist", at(2030, 1, 5, 17))
     agent, _ = talk(tmp_path, cal, [call("calendar_events", first_day="2030-01-05"),
                                     call("change_calendar_event", event_id=1, start="2030-01-06"), completion("I'll move it."),
                                     call("calendar_events", first_day="2030-01-06"),
                                     call("delete_calendar_event", event_id=2), completion("I'll delete it.")])
-    text = run(agent.reply("move the dentist to 6 January 2030")).text
+    text = run(agent.reply("I think the dentist is on 6 January 2030")).text  # not clearly an order, so it asks
     assert "Dentist” · Saturday 2030-01-05 17:00-18:00 → “Dentist” · Sunday 2030-01-06 17:00-18:00" in text
     assert shown(cal, date(2030, 1, 5)) == [("Dentist", "01-05 17:00")]
     assert "✅" in run(agent.reply("yes")).text
     assert shown(cal, date(2030, 1, 6)) == [("Dentist", "01-06 17:00")]
-    assert "Delete from the calendar: “Dentist”" in run(agent.reply("delete the dentist event")).text
-    assert "Cancelled" in run(agent.reply("no")).text and google.store
+    assert "▸ ✅ Delete from the calendar: “Dentist”" in run(agent.reply("delete the dentist event")).text
+    assert not google.store
 
 
 def test_a_page_cannot_fill_the_calendar(tmp_path, cal, google):

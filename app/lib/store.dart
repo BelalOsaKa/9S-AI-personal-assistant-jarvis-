@@ -236,7 +236,12 @@ class NinesStore extends ChangeNotifier {
 
   bool _watching = false;
 
-  Future<String?> send(String text, {bool spoken = false}) async {
+  /// The last answer, for what its words don't say.
+  ChatReply? lastReply;
+
+  /// [openMic]: nobody called 9S for this, the microphone only stayed on after its last answer.
+  Future<String?> send(String text, {bool spoken = false, bool openMic = false}) async {
+    lastReply = null;
     text = text.trim();
     if (text.isEmpty || thinking) return null;
     final done = asksForYes ? null : onOrder?.call(text);
@@ -257,8 +262,12 @@ class NinesStore extends ChangeNotifier {
     final aboutScreen = _aboutScreen.hasMatch(text) && !_screenshot.hasMatch(text);
     try {
       if (aboutScreen) await shell.leaveOutOfPictures(true);
-      final reply = await api.chat(text, spoken: spoken);
+      final reply = lastReply = await api.chat(text, spoken: spoken, openMic: openMic);
       if (generation != _generation) return null;
+      if (reply.ignored) {
+        _local.remove(mine);
+        return '';
+      }
       onAnswer?.call(text, reply);
       if (reply.saved) {
         // A sync may already be under way from before the answer was ready.

@@ -114,10 +114,13 @@ def test_yes_or_no():
     assert all(yes_or_no(t) is None for t in ("yes but change it", "no idea what you mean", "نعم بس بكرة", ""))
 
 
+NOT_AN_ORDER = "I don't care about tea anymore"  # the AI wants to forget it by itself, so that needs a yes
+
+
 def test_deleting_a_fact_waits_for_yes(tmp_path):
     agent, _ = scripted(tmp_path, [call("forget", fact_id=1), completion("I'll delete it.")])
     agent.memory.add_fact("Likes tea")
-    answer = run(agent.reply("forget that I like tea"))
+    answer = run(agent.reply(NOT_AN_ORDER))
     assert "Not done yet" in answer.text and "Reply “yes”" in answer.text
     assert agent.memory.facts()  # still there
     assert run(agent.reply("yes")).text == "✅ Done: Delete the saved fact “Likes tea”"  # no AI call: the script is empty
@@ -129,7 +132,7 @@ def test_deleting_a_fact_waits_for_yes(tmp_path):
 def test_nothing_runs_without_a_clear_yes_in_the_same_place(tmp_path, message, channel):
     agent, _ = scripted(tmp_path, [call("forget", fact_id=1), completion("ok"), completion("a"), completion("b")])
     agent.memory.add_fact("Likes tea")
-    run(agent.reply("forget tea", channel="cli"))
+    run(agent.reply(NOT_AN_ORDER, channel="cli"))
     run(agent.reply(message, channel=channel))
     run(agent.reply("yes", channel="cli"))  # too late: only the very next message counts
     assert agent.memory.facts()
@@ -138,7 +141,7 @@ def test_nothing_runs_without_a_clear_yes_in_the_same_place(tmp_path, message, c
 def test_old_approval_expires(tmp_path):
     agent, _ = scripted(tmp_path, [call("forget", fact_id=1), completion("ok"), completion("hm?")])
     agent.memory.add_fact("Likes tea")
-    run(agent.reply("forget tea"))
+    run(agent.reply(NOT_AN_ORDER))
     agent._pending_until = time.monotonic() - 1
     run(agent.reply("yes"))
     assert agent.memory.facts()
@@ -349,7 +352,7 @@ def test_the_verb_must_fit_everything_that_waits():
 def test_the_app_can_see_what_waits(tmp_path):
     agent, requests = scripted(tmp_path, [call("forget", fact_id=1), completion("I'll delete it."), completion("Hi there")])
     agent.memory.add_fact("Likes tea")
-    run(agent.reply("forget that I like tea", "web"))
+    run(agent.reply(NOT_AN_ORDER, "web"))
     assert agent.waiting_for("web") == ["Delete the saved fact “Likes tea”"] and agent.waiting_for("telegram") == []
     run(agent.reply("yes", "telegram"))
     assert agent.waiting_for("web") == [] and agent.memory.facts()  # dropped, and the AI is told so
@@ -359,7 +362,7 @@ def test_the_app_can_see_what_waits(tmp_path):
 def test_a_yes_that_comes_too_late_is_explained(tmp_path):
     agent, requests = scripted(tmp_path, [call("forget", fact_id=1), completion("I'll delete it.")])
     agent.memory.add_fact("Likes tea")
-    run(agent.reply("forget that I like tea", "web"))
+    run(agent.reply(NOT_AN_ORDER, "web"))
     agent._pending_until = time.monotonic() - 1
     assert agent.waiting_for("web") == []
     assert "half an hour" in run(agent.reply("yes", "web")).text and agent.memory.facts() and len(requests) == 2

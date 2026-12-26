@@ -43,6 +43,9 @@ class FakeApi extends NinesApi {
   Duration thinks = Duration.zero;
 
   bool drives = false;
+  bool ignores = false; // it wasn't meant for 9S
+  bool ends = false;
+  final List<bool> openMics = [];
   String step = '';
   int stops = 0;
 
@@ -53,15 +56,17 @@ class FakeApi extends NinesApi {
   Future<void> stopWork() async => stops++;
 
   @override
-  Future<ChatReply> chat(String text, {bool spoken = false}) async {
+  Future<ChatReply> chat(String text, {bool spoken = false, bool openMic = false}) async {
     received.add(text);
+    openMics.add(openMic);
+    if (ignores) return const ChatReply('', saved: false, ignored: true);
     if (thinks > Duration.zero) await Future<void>.delayed(thinks);
     if (down != null) throw down!;
     if (text.startsWith('/')) return ChatReply('command: $text', saved: false);
     add('user', text);
     add('assistant', answer);
     waiting = answer.contains('\n▸ ⏳ ') ? ['Delete a.txt'] : []; // as the real 9S does
-    return ChatReply(answer, saved: true, tools: tools);
+    return ChatReply(answer, saved: true, tools: tools, goodbye: ends);
   }
 
   String words = '';
@@ -173,6 +178,14 @@ class FakePort extends VoicePort {
     return works;
   }
 
+  @override
+  Future<bool> goOn(int seconds) async {
+    calls.add('go on');
+    return works;
+  }
+
+  @override
+  Future<void> stopped() async => calls.add('stopped');
   @override
   Future<void> finish() async => calls.add('finish');
   @override
@@ -479,13 +492,88 @@ void main() {
       port.event('spoken');
       await settle();
       expect(talk.state, TalkState.listening);
-      expect(port.calls.last, 'listen'); // it goes on, without "Yes, sir"
-      await say('خلاص شكرا');
-      await say('خلاص');
+      expect(port.calls.last, 'go on'); // without "Yes, sir" or a beep
+      await say('خلاص شكرا يا 9S');
+      expect((port.said.single.text, api.received.length), ('تحت أمرك في أي وقت.', 1)); // no AI needed
+      port.event('spoken');
+      await settle();
+      expect(talk.state, TalkState.quiet);
+      expect(port.calls.last, 'speak');
+    });
+
+    test('goes on listening after every order until told that this was all', () async {
+      port.event('wake');
+      for (final order in ['open spotify', 'volume 40', 'what time is it']) {
+        api.answer = 'Done.';
+        await say(order);
+        port.event('spoken');
+        await settle();
+        expect(talk.state, TalkState.listening, reason: order);
+      }
+      expect(api.openMics, [false, true, true]); // only the first one began with its name
+      port.event('nothing'); // five minutes of silence
+      expect([talk.state, port.calls.last], [TalkState.quiet, 'stopped']);
+
+      port.event('wake');
+      api.ends = true; // in words that only the AI understands
+      await say('I think I can do the rest myself');
+      port.event('spoken');
+      await settle();
       expect(talk.state, TalkState.quiet);
     });
 
-    test('a risky action never listens for yes by itself', () async {
+    test('others talking are ignored, and after a while it stops listening', () async {
+      await talk.press();
+      await say('hello');
+      port.event('spoken');
+      await settle();
+      api.ignores = true;
+      final shown = store.messages.length;
+      for (var i = 0; i < 2; i++) {
+        await say('buy our new phone today');
+        expect(talk.state, TalkState.listening);
+      }
+      expect((store.messages.length, port.said.length), (shown, 1));
+      api.ignores = false;
+      await say('open word'); // the count starts again
+      port.event('spoken');
+      await settle();
+      api.ignores = true;
+      for (var i = 0; i < 4; i++) {
+        await say(i.isEven ? 'the match starts now' : '');
+      }
+      expect(talk.state, TalkState.listening);
+      await say('the news at nine');
+      expect([talk.state, port.calls.last], [TalkState.quiet, 'stopped']);
+      expect(talk.problem, contains('others were talking'));
+    });
+
+    test('without going on, only a question makes it listen again', () async {
+      store.settings.keepListening = false;
+      api.answer = 'Done.';
+      port.event('wake');
+      await say('open spotify');
+      port.event('spoken');
+      await settle();
+      expect(talk.state, TalkState.quiet);
+    });
+
+    test('knows when that was all', () {
+      for (final yes in [
+        "Thanks, that's all", 'done', 'ok thank you', "I'm done", "I don't need you anymore", 'good night 9S', 'no thanks', 'خلاص',
+        'خلاص شكراً مش محتاج حاجة تاني', 'شكرا يا 9S', 'تمام كده', 'لا شكرا', 'مش عايز حاجة تاني دلوقتي', 'مع السلامة', 'بس كده', 'كفاية كده تمام', 'لا خلاص',
+      ]) {
+        expect(saysThatsAll(yes), isTrue, reason: yes);
+      }
+      for (final no in [
+        'ok', 'yes', 'no', 'تمام', 'لا', 'thanks, now open Word', 'خلاص افتح الوورد', 'done with the report, delete it', 'never mind the volume, open Word', '', 'سلام إيه يعني',
+      ]) {
+        expect(saysThatsAll(no), isFalse, reason: no);
+      }
+    });
+
+    test('outside a conversation it never listens for a yes to a critical action by itself', () async {
+      store.settings.keepListening = false;
       api.answer = 'Shall I?\n\n▸ ⏳ Not done yet. I need your OK:\n▸ ❓ Delete it\n▸ Reply “yes” to do it?';
       port.event('wake');
       await say('delete it');
@@ -504,14 +592,19 @@ void main() {
       expect(talk.state, TalkState.listening);
       port.event('spoken'); // of the interrupted answer
       expect(talk.state, TalkState.listening);
+      api.named = false; // it was only the TV, so the conversation goes on
+      await say('nine yes');
+      expect((talk.state, port.calls.last), (TalkState.listening, 'go on'));
+      api.named = true;
       port.event('nothing');
       expect(talk.state, TalkState.quiet);
       port.event('wake');
       await say(''); // only "9S": wait for the question
       expect(talk.state, TalkState.listening);
       await say('');
-      expect(talk.problem, isNotEmpty);
+      expect((talk.state, talk.problem), (TalkState.listening, "I didn't catch that."));
       expect(api.received.length, 1);
+      await talk.stop();
 
       api.named = false; // the TV said something like "9S"
       port.event('wake');
@@ -647,7 +740,11 @@ void main() {
       await settle();
       port.event('spoken');
       await settle();
-      expect(body.calls, ['show null null 0.85', 'idle', 'listening', 'understanding', 'working', 'play greeting', 'speaking', 'idle']);
+      expect(body.calls, ['show null null 0.85', 'idle', 'listening', 'understanding', 'working', 'play greeting', 'speaking', 'listening']);
+      api.words = 'thanks';
+      port.event('heard', Uint8List(4));
+      await settle();
+      expect(body.calls.sublist(8), ['understanding', 'play thanks', 'speaking']);
     });
 
     test('shows that something was done, but not while it waits for a yes', () async {

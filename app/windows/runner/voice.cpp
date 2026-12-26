@@ -25,6 +25,7 @@ constexpr int kBuffers = 20;
 constexpr size_t kRecentSamples = 12 * kRate;
 constexpr int kBeepMs = 400;  // the beep and its echo
 constexpr ULONGLONG kStrictMs = 120'000;
+constexpr size_t kBefore = kRate * 4 / 5;  // kept from before the first word
 constexpr int kEchoMs = 200;  // after "Yes, sir"
 constexpr size_t kPause = kRate * 2 / 5;  // after "9S", when no question follows in the same breath
 
@@ -60,11 +61,11 @@ std::vector<uint8_t> Wav(const std::vector<int16_t>& samples) {
   return out;
 }
 
-// Two soft notes: "I'm listening".
-void Beep() {
-  static const std::vector<uint8_t> sound = [] {
+// Two soft notes, rising: "I'm listening". Falling: "I stopped listening".
+void Beep(bool listening = true) {
+  const auto notes = [](double first, double second) {
     std::vector<int16_t> samples;
-    for (const double note : {660.0, 880.0}) {
+    for (const double note : {first, second}) {
       const int length = kRate / 11;
       for (int i = 0; i < length; ++i) {
         const double fade = std::sin(3.14159265 * i / length);
@@ -72,7 +73,9 @@ void Beep() {
       }
     }
     return Wav(samples);
-  }();
+  };
+  static const std::vector<uint8_t> up = notes(660, 880), down = notes(660, 440);
+  const auto& sound = listening ? up : down;
   ::PlaySoundW(reinterpret_cast<LPCWSTR>(sound.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 }
 
@@ -145,11 +148,17 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
     const auto* args = call.arguments();
     if (name == "listen" && args && std::holds_alternative<bool>(*args)) {
       result->Success(flutter::EncodableValue(Listen(std::get<bool>(*args))));
+    } else if (name == "goOn" && args && std::holds_alternative<int32_t>(*args)) {
+      result->Success(flutter::EncodableValue(GoOn(std::get<int32_t>(*args))));
+    } else if (name == "stopped") {
+      Beep(false);
+      result->Success();
     } else if (name == "setGreeting" && args && std::holds_alternative<bool>(*args)) {
       greets_ = std::get<bool>(*args);
       result->Success();
     } else if (name == "finish") {
-      if (listening_ && (greet_in_ || ::GetTickCount64() < deaf_until_)) {  // nothing was said yet
+      if (listening_ && (greet_in_ || ::GetTickCount64() < deaf_until_ ||
+                         (open_ && ears_.state() == Endpointer::State::kWaiting))) {  // nothing was said yet
         Cancel();
         Send("nothing");
       } else if (listening_) {
@@ -347,6 +356,10 @@ void Voice::OnSound(WAVEHDR* buffer) {
   } else if (listening_) {
     recording_.insert(recording_.end(), samples, samples + count);
     ears_.Feed(samples, count);
+    // It may wait for minutes. That silence is neither kept nor sent.
+    if (open_ && ears_.state() == Endpointer::State::kWaiting && recording_.size() > kBefore) {
+      recording_.erase(recording_.begin(), recording_.end() - kBefore);
+    }
     if (++buffers_ % 2 == 0) Send("level", flutter::EncodableValue(ears_.level()));
     if (greet_in_) {
       if (ears_.state() != Endpointer::State::kWaiting) {
@@ -408,6 +421,7 @@ void Voice::OnWake(const WakeWord::Heard& heard) {
     greet_in_ = after < kPause ? kPause - after : 1;
   }
   listening_ = true;
+  open_ = false;
   buffers_ = 0;
   Send("wake");
   CheckEnd();
@@ -441,6 +455,19 @@ bool Voice::Listen(bool greet) {
   }
   buffers_ = 0;
   listening_ = true;
+  open_ = false;
+  return true;
+}
+
+// Listen again after an answer, without a sound: the owner may have more to say.
+bool Voice::GoOn(int seconds) {
+  if (listening_) return true;
+  StopSpeaking();
+  if (!OpenMicrophone()) return false;
+  recording_.clear();
+  ears_ = Endpointer(kEchoMs, talker_, std::clamp(seconds, 7, 600));
+  buffers_ = 0;
+  listening_ = open_ = true;
   return true;
 }
 
@@ -455,7 +482,8 @@ void Voice::CheckEnd() {
 
 void Voice::Finish() {
   greet_in_ = 0;
-  listening_ = false;
+  listening_ = open_ = false;
+  talker_ = Endpointer::Typical(recording_.data(), recording_.size());
   Send("heard", flutter::EncodableValue(Wav(recording_)));
   recording_ = {};
   CloseMicrophoneIfUnused();
@@ -465,7 +493,7 @@ void Voice::Cancel() {
   if (::GetTickCount64() < deaf_until_) ::PlaySoundW(nullptr, nullptr, 0);
   deaf_until_ = 0;
   greet_in_ = 0;
-  listening_ = false;
+  listening_ = open_ = false;
   recording_ = {};
   CloseMicrophoneIfUnused();
 }

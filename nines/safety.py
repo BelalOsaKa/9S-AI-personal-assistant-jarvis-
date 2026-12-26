@@ -169,9 +169,12 @@ class Turn:
     channel: str = ""
     arabic: bool = False
     asked: str = ""             # the owner's message itself
+    before: str = ""            # their order before it, if 9S asked something about that and this is the answer
     picture: str = ""           # the screen, as a data link for the AI; never saved
     seen: str = ""              # links may only come from here: the owner's messages and tool results
     read_outside: bool = False  # a web page or file was read, which may contain tricks
+    read_names: bool = False    # only names in the owner's own files and calendar, which are less likely to
+    removed: int = 0            # what went without asking; after a few it asks
     read_screen: bool = False   # the same for text in another program's window
     driving: bool = False       # working in the owner's windows, because they said so
     screen_ok: bool = False     # the owner said yes to that after outside text was read

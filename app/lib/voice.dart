@@ -43,6 +43,12 @@ class VoicePort {
 
   /// Whether it may say "Yes, sir", also when called by its name.
   Future<void> setGreeting(bool on) => _call('setGreeting', on);
+
+  /// Listen again without a sound, and wait this long for the first word.
+  Future<bool> goOn(int seconds) async => await _call<bool>('goOn', seconds) ?? false;
+
+  /// Two falling notes: it doesn't listen any more.
+  Future<void> stopped() => _call('stopped');
   Future<void> finish() => _call('finish');
   Future<void> cancel() => _call('cancel');
 
@@ -87,6 +93,12 @@ class Talk extends ChangeNotifier {
   List<SpokenPart> _rest = const []; // what the natural voice couldn't read
   DateTime _voiceBack = DateTime(0); // until then, don't wait for it
   bool _woken = false; // started by hearing "9S", not by a button
+  bool _open = false; // the conversation goes on until the user says that this was all
+  bool _following = false; // listening because of that, not because someone called
+  int _notForMe = 0; // how often in a row it only heard others, or noise
+
+  static const _patience = 300; // seconds
+  static const _mostNotForMe = 5;
 
   bool get available => port.available;
 
@@ -148,12 +160,38 @@ class Talk extends ChangeNotifier {
   /// [called]: the user called it, so it answers "Yes, sir". Not when it goes on with a conversation.
   Future<void> listen({bool called = false}) async {
     final turn = ++_turn;
-    _woken = misheard = false;
+    _woken = misheard = _following = false;
+    if (called) _begin();
     if (store.link != Link.online) return _set(TalkState.quiet, "9S isn't connected yet.");
     final ok = await port.listen(greet: called);
     if (turn != _turn) return;
     _set(ok ? TalkState.listening : TalkState.quiet,
         ok ? '' : "I can't use the microphone. Check Windows Settings → Privacy & security → Microphone.");
+  }
+
+  void _begin() {
+    _open = store.settings.keepListening;
+    _notForMe = 0;
+  }
+
+  /// After an answer: the user may have more to say, without calling it again.
+  Future<void> _goOn([String why = '']) async {
+    if (!_open) return _set(TalkState.quiet, why);
+    final turn = ++_turn;
+    _woken = misheard = false;
+    _following = true;
+    final ok = await port.goOn(_patience);
+    if (turn != _turn) return;
+    _open = ok;
+    _set(ok ? TalkState.listening : TalkState.quiet, why);
+  }
+
+  /// Nothing for 9S in that. After a few times it stops listening, because others are talking.
+  Future<void> _notMeant([String why = '']) async {
+    if (++_notForMe < _mostNotForMe) return _goOn(why);
+    _open = false;
+    unawaited(port.stopped());
+    _set(TalkState.quiet, 'I stopped listening, because others were talking. Call me when you need me.');
   }
 
   /// The microphone button.
@@ -171,6 +209,7 @@ class Talk extends ChangeNotifier {
 
   Future<void> stop() async {
     _turn++;
+    _open = false;
     _set(TalkState.quiet);
     await port.cancel();
     await port.stopSpeaking();
@@ -188,7 +227,7 @@ class Talk extends ChangeNotifier {
         if (store.driving) unawaited(store.stopWork()); // "9S, stop!"
         _turn++;
         _woken = true;
-        misheard = false;
+        misheard = _following = false;
         _set(TalkState.listening);
       case 'wakeWord': // the microphone was lost for a while, or is back
         wakeWordOn = value! as bool;
@@ -202,6 +241,8 @@ class Talk extends ChangeNotifier {
         level = value! as double;
         notifyListeners();
       case 'nothing' when state == TalkState.listening:
+        if (_following) unawaited(port.stopped());
+        _open = false;
         _set(TalkState.quiet);
       case 'heard' when state == TalkState.listening:
         unawaited(_answer(value! as Uint8List));
@@ -210,9 +251,11 @@ class Talk extends ChangeNotifier {
         _rest = const [];
         unawaited(port.speak(rest));
       case 'spoken' when state == TalkState.speaking:
-        // 9S asked something, so listen for the answer. Not for a yes or no to a risky action: a
-        // voice on TV must not be able to approve it.
-        if (_askedBack && !store.asksForYes) {
+        // In a conversation it goes on listening. Without one only after a question, and not for a yes or no to
+        // a critical action: a voice on TV must not be able to approve it.
+        if (_open) {
+          unawaited(_goOn());
+        } else if (_askedBack && !store.asksForYes) {
           unawaited(listen());
         } else {
           _set(TalkState.quiet);
@@ -220,12 +263,11 @@ class Talk extends ChangeNotifier {
     }
   }
 
-  static final _stop = RegExp(
-      r"^\W*(stop|be quiet|never ?mind|that's all|thank you|thanks|خلاص|اسكت|بس|كفاية|شكرا|شكراً)\W*$",
-      caseSensitive: false, unicode: true);
+  static final _quiet = RegExp(r'^\W*(stop|stop (talking|listening)|be quiet|shut up|quiet|اسكت|بس)\W*$', caseSensitive: false, unicode: true);
 
   Future<void> _answer(Uint8List sound) async {
     final turn = ++_turn;
+    final openMic = _following;
     _set(TalkState.understanding);
     final String text;
     final bool named;
@@ -234,6 +276,7 @@ class Talk extends ChangeNotifier {
     } on Exception catch (e) {
       if (turn != _turn) return;
       final problem = e is ApiException ? e.message : "I couldn't reach 9S.";
+      _open = false;
       if (!store.settings.speakAnswers) return _set(TalkState.quiet, problem);
       // Said aloud too, because the window may be closed. The voice of Windows needs no internet.
       _askedBack = false;
@@ -245,16 +288,31 @@ class Talk extends ChangeNotifier {
     if (turn != _turn) return;
     // Nobody said "9S", it only sounded like it. A TV must not give orders.
     if (_woken && !named) {
-      misheard = true;
       unawaited(port.misheard());
+      if (_open) return _goOn(); // it interrupted 9S in a conversation
+      misheard = true;
       return _set(TalkState.quiet);
     }
+    if (_woken) _begin();
     // Only the name: the question comes now.
     if (_woken && text.isEmpty) return listen();
     // "Stop" ends the talk, unless 9S is waiting for a yes or no: then it means no.
-    if (text.isEmpty) return _set(TalkState.quiet, "I didn't catch that.");
-    if (_stop.hasMatch(text) && !store.asksForYes) return _set(TalkState.quiet);
-    await _reply(text, turn);
+    if (text.isEmpty) return openMic ? _notMeant() : _goOn("I didn't catch that.");
+    if (!store.asksForYes) {
+      if (_quiet.hasMatch(text)) {
+        unawaited(port.stopped());
+        return stop();
+      }
+      if (saysThatsAll(text)) {
+        _open = _askedBack = false;
+        store.onAnswer?.call(text, const ChatReply('', saved: false)); // it bows
+        if (!store.settings.speakAnswers) return stop();
+        final arabic = RegExp('[\u0600-\u06ff]').hasMatch(text);
+        _set(TalkState.speaking);
+        return _speak([SpokenPart(arabic ? 'تحت أمرك في أي وقت.' : 'Any time, sir.', arabic: arabic)], turn);
+      }
+    }
+    await _reply(text, turn, openMic: openMic);
   }
 
   /// Asks something without the microphone, and answers aloud.
@@ -263,17 +321,21 @@ class Talk extends ChangeNotifier {
     await _reply(text, ++_turn);
   }
 
-  Future<void> _reply(String text, int turn) async {
+  Future<void> _reply(String text, int turn, {bool openMic = false}) async {
     _set(TalkState.answering);
     while (store.thinking) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     if (turn != _turn) return;
-    final reply = await store.send(text, spoken: true);
+    final reply = await store.send(text, spoken: true, openMic: openMic);
     if (turn != _turn) return;
+    if (store.lastReply?.ignored ?? false) return _notMeant();
+    _notForMe = 0;
+    // Told to hide, or that this was all.
+    if (reply == null || (store.settings.avatar && store.settings.avatarHidden) || (store.lastReply?.goodbye ?? false)) _open = false;
     if (reply == null) return _set(TalkState.quiet);
     final parts = speakable(reply);
-    if (!store.settings.speakAnswers || parts.isEmpty) return _set(TalkState.quiet);
+    if (!store.settings.speakAnswers || parts.isEmpty) return _goOn();
     _askedBack = parts.last.text.endsWith('?') || parts.last.text.endsWith('؟');
     _set(TalkState.speaking);
     await _speak(parts, turn);
@@ -337,6 +399,34 @@ class Talk extends ChangeNotifier {
     }
     await port.endSound();
   }
+}
+
+final _done = RegExp(
+    r"^(that s (all|it|enough)|that is (all|it)|that will be all|i m (done|good|fine)|we re done|done|nothing( else| more)?|no thanks|no thank you"
+    r'|thanks?( you)?( (so|very) much| a lot)?|never ?mind|(good ?)?bye( bye)?|good ?night|see you( later)?|you can (go|rest|leave)|dismissed|enough|go to sleep'
+    r"|i (don t|do not) need (you|anything|any help|help|your help|your assistance)( (else|more))?( any ?more| now)?|for now|now|any ?more|ok(ay)?|all right|alright|great|perfect|no|please|sir|9 ?s|nine s"
+    r'|خلاص|خلصت|خلصنا|كفايه|تمام كده|بس كده|بس|كده (تمام|خلاص|كفايه)|شكرا( ليك| جزيلا| اوي)?|متشكر( جدا| اوي)?|تسلم( ايدك)?|الف شكر|سلام|مع السلامه|باي( باي)?|تصبح علي خير|روح( نام| ارتاح| انت)?'
+    r'|(انا )?(مش|ما) (محتاج|عايز|عاوز)(ك| حاجه)?( حاجه)?( تاني| دلوقتي)*|مفيش حاجه( تاني)?|ولا حاجه|لا|تمام|ماشي|اوك|اوكي|طيب|دلوقتي|تاني|يا|ناين اس|يا (باشا|معلم|برنس|صاحبي|حبيبي))( |$)');
+final _onlyPolite = RegExp(r"^(ok(ay)?|all right|alright|great|perfect|no|now|for now|please|sir|any ?more|9 ?s|nine s|لا|تمام|ماشي|اوك|اوكي|طيب|دلوقتي|تاني|يا|ناين اس|يا (باشا|معلم|برنس|صاحبي|حبيبي))$");
+
+/// "Thanks, that's all": the user needs nothing more. Only if the whole message says that and nothing else.
+bool saysThatsAll(String text) {
+  var said = text
+      .toLowerCase()
+      .replaceAll(RegExp('[\u064B-\u0652\u0640]'), '')
+      .replaceAll(RegExp('[أإآ]'), 'ا')
+      .replaceAll('ة', 'ه')
+      .replaceAll('ى', 'ي')
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .trim();
+  var meant = false;
+  while (said.isNotEmpty) {
+    final next = _done.firstMatch(said);
+    if (next == null) return false;
+    meant |= !_onlyPolite.hasMatch(next[0]!.trim());
+    said = said.substring(next.end).trim();
+  }
+  return meant;
 }
 
 /// Google's men, and how they sound.

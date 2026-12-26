@@ -64,6 +64,13 @@ class _SettingsPageState extends State<SettingsPage> {
               widget.talk.wakeWordOn,
               widget.talk.setWakeWord),
           if (widget.talk.problem.isNotEmpty) Text(widget.talk.problem, style: const TextStyle(color: Nine.danger)),
+          _switch(
+              'Keep listening after an answer',
+              'Until you say “thanks, that\'s all” or “خلاص شكراً”, or say nothing for five minutes. What it hears meanwhile is sent to be written down, like your orders.',
+              widget.store.settings.keepListening, (on) async {
+            setState(() => widget.store.settings.keepListening = on);
+            widget.store.settings.save();
+          }),
           _switch('Moving core', 'Off shows a still picture of it, which is easier on the battery.', widget.store.settings.moving, (on) async {
             setState(() => widget.store.settings.moving = on);
             widget.store.settings.save();

@@ -31,6 +31,7 @@ LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     spoken: bool = False
+    open_mic: bool = False  # 9S wasn't called for this: the microphone stayed on after its answer
 
 
 class FactIn(BaseModel):
@@ -122,9 +123,10 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
 
     @app.post("/api/chat", dependencies=[Depends(check_auth)])
     async def chat(body: ChatIn, request: Request):
-        answer = await request.app.state.agent.reply(body.message, channel="web", spoken=body.spoken)
+        answer = await request.app.state.agent.reply(body.message, channel="web", spoken=body.spoken,
+                                                      open_mic=body.spoken and body.open_mic)
         return {"reply": answer.text, "provider": answer.provider, "tools": answer.tools_used,
-                "saved": answer.saved}
+                "saved": answer.saved, "ignored": answer.ignored, "goodbye": answer.goodbye}
 
     # ---- for the apps ----
     @app.post("/api/speech", dependencies=[Depends(check_auth)])

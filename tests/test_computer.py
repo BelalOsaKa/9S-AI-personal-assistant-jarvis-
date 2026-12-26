@@ -194,16 +194,30 @@ def test_programs_are_shown_but_not_run(pc):
     assert pc.did[-1].endswith("Physics Report.pdf")
 
 
-def test_delete_waits_for_yes_and_uses_the_bin(tmp_path, pc):
+def test_an_order_to_delete_is_done_at_once_and_uses_the_bin(tmp_path, pc):
     file = pc.folders["Downloads"] / "Physics Report.pdf"
     ask = lambda: call("delete_file", path="Downloads\\Physics Report.pdf")
     agent = agent_with(tmp_path, pc, [ask(), completion("Deleted!"), ask(), completion("Deleted!")])
-    assert "Not done yet" in run(agent.reply("delete the physics report")).text
+    assert "Not done yet" in run(agent.reply("I have too many files in Downloads")).text  # that is no order
     run(agent.reply("no"))
     assert file.exists() and pc.did == []
-    run(agent.reply("delete the physics report"))
-    assert "Done" in run(agent.reply("yes")).text
+    assert "▸ ✅ Move “Downloads\\Physics Report.pdf” to the Recycle Bin" in run(agent.reply("delete the physics report")).text
     assert not file.exists() and pc.did == ["recycle Physics Report.pdf"]
+
+
+def test_a_big_folder_and_many_deletions_need_a_yes(tmp_path, pc):
+    downloads = pc.folders["Downloads"]
+    (downloads / "Photos").mkdir()
+    for i in range(21):
+        (downloads / "Photos" / f"{i}.jpg").write_text("x")
+    agent = agent_with(tmp_path, pc, [call("delete_file", path="Downloads\\Photos"), completion("OK")])
+    assert "Not done yet" in run(agent.reply("delete the photos folder")).text and pc.did == []
+
+    for i in range(6):
+        (downloads / f"note{i}.txt").write_text("x")
+    agent = agent_with(tmp_path, pc, [call("delete_file", path=f"Downloads\\note{i}.txt") for i in range(6)] + [completion("OK")])
+    text = run(agent.reply("delete all my notes in Downloads")).text
+    assert len(pc.did) == 5 and "note5.txt" in text.split("⏳")[1] and (downloads / "note5.txt").exists()
 
 
 def test_move_never_overwrites_or_changes_the_type(pc):
@@ -309,12 +323,10 @@ def test_only_whole_paths_on_this_computer(drive, path):
             action(path)
 
 
-def test_changes_on_a_drive_still_wait_for_yes(tmp_path, drive):
+def test_changes_on_a_drive(tmp_path, drive):
     path = str(tmp_path / "Uni" / "Year 3")
     agent = agent_with(tmp_path, drive, [call("delete_file", path=path), completion("Deleted!")])
-    assert "Not done yet" in run(agent.reply("delete the year 3 folder")).text
-    assert drive.did == []
-    run(agent.reply("yes"))
+    assert "Not done yet" not in run(agent.reply("delete the year 3 folder")).text
     assert drive.did == ["recycle Year 3"]
 
 
@@ -403,7 +415,7 @@ def test_a_stubborn_false_claim_is_exposed(tmp_path, pc):
 
 
 def test_asking_back_is_fine(tmp_path, pc):
-    agent = agent_with(tmp_path, pc, [completion("Which report do you mean?")])
+    agent = agent_with(tmp_path, pc, [completion("Which report do you mean?")] * 2)  # it is told once to act instead
     assert "⚠️" not in run(agent.reply("open my report")).text
     assert wants_action("افتح التقرير") and not wants_action("ايه رأيك في التقرير")
 

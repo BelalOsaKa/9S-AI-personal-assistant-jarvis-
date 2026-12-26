@@ -3,7 +3,8 @@
 The rules here are code, so they hold even if the AI is wrong or a page tries to trick it:
 - Some programs are off limits: command windows, security settings, password managers.
 - Password, card and code fields are never filled in.
-- What sends, buys, deletes or agrees to something needs the owner's yes: risk_...() says so to tools.py.
+- What sends, buys, deletes, installs or agrees to something needs the owner's yes: risk_...() says so to tools.py.
+  Smaller things, such as OK or Replace, only if the owner didn't name the button or it could be about one of those.
 - The owner stops everything with Esc or a click anywhere, or by stop().
 """
 
@@ -37,6 +38,13 @@ _RISKY = [_words(p) for p in (
     "|ارسال|ارسل|ابعت|نشر|انشر|مشاركه|شير|شراء|اشتري|ادفع|دفع|اطلب|طلب|اشتراك|اشترك|تحويل|تبرع|حذف|احذف|مسح|امسح|ازاله"
     "|تجاهل|افراغ|تهيئه|اعاده تعيين|الغاء التثبيت|تثبيت|تسجيل الخروج|حظر|ابلاغ|مغادره|قبول|موافق|اوافق|السماح|سماح|تشغيل"
     "|استبدال|عدم الحفظ|نعم|حسنا|تاكيد|متابعه|انضمام|اتصال|اعاده التشغيل|ايقاف التشغيل").split("|")]
+# Can't be undone, costs money or reaches other people, so an order alone isn't enough.
+_CRITICAL = [_words(p) for p in (
+    "send|submit|post|publish|tweet|reply all|forward|buy|pay|payment|purchase|order|checkout|check out|subscribe|donate|transfer"
+    "|withdraw|bid|book now|delete|remove|erase|empty|format|uninstall|install|accept|agree|allow|grant|authorize|approve"
+    "|deactivate|close account|call|restart|shut down|permanently"
+    "|ارسال|ارسل|ابعت|نشر|انشر|شراء|اشتري|ادفع|دفع|اطلب|طلب|اشتراك|اشترك|تحويل|تبرع|حذف|احذف|مسح|امسح|ازاله|افراغ|تهيئه"
+    "|الغاء التثبيت|تثبيت|قبول|موافق|اوافق|السماح|سماح|اتصال|اعاده التشغيل|ايقاف التشغيل|نهائيا").split("|")]
 _HARMLESS = [_words(p) for p in ("order by|sort order|don't allow|turn off the lights|clear filter|run time|call of").split("|")]
 _SECRET_FIELD = re.compile(
     r"pass ?word|pass ?code|\bpin\b|\botp\b|\bcvv\b|\bcvc\b|security code|verification code|card number|credit card"
@@ -49,6 +57,7 @@ SHORTCUTS = {"ctrl+a", "ctrl+c", "ctrl+x", "ctrl+v", "ctrl+z", "ctrl+y", "ctrl+s
 SINGLE = {"enter", "tab", "esc", "space", "backspace", "delete", "up", "down", "left", "right", "pageup", "pagedown",
           "home", "end"}
 PRESSED = {"button", "checkbox", "link", "list item", "menu item", "option", "tab", "tree item", "row", "dropdown"}
+STARTING_SECONDS = 25
 MOST_ITEMS = 170
 MOST_TEXT = 3000
 
@@ -64,13 +73,17 @@ def _has(words: list[str], phrase: list[str]) -> bool:
     return any(words[i:i + len(phrase)] == phrase for i in range(len(words) - len(phrase) + 1))
 
 
-def sounds_risky(name: str) -> bool:
+def sounds_risky(name: str, phrases: list[list[str]] = _RISKY) -> bool:
     """A button with this name may send, buy, delete or agree to something."""
     words = [w.removeprefix("ال") if len(w) > 4 else w for w in _words(name)]
     plain = _words(name)
     if any(_has(plain, p) for p in _HARMLESS):
         return False
-    return any(_has(words, p) or _has(plain, p) for p in _RISKY)
+    return any(_has(words, p) or _has(plain, p) for p in phrases)
+
+
+def is_critical(name: str) -> bool:
+    return sounds_risky(name, _CRITICAL)
 
 
 class Screen:
@@ -82,6 +95,7 @@ class Screen:
         self._numbers: dict[tuple, int] = {}
         self._picture: tuple[int, int, int, int] | None = None  # the part of the screen last shown to the AI
         self._stop = threading.Event()
+        self._starting: tuple[list[str], float] = ([], 0)
         self.why = ""  # what stopped it: "esc", "mouse" or "" (told to)
         self._thread = ThreadPoolExecutor(1, "screen", initializer=self.ui.start)
 
@@ -153,12 +167,17 @@ class Screen:
             raise ComputerError(f"“{window.title}” is off limits, because it can run commands or holds the computer's "
                                 "protection. The owner has to do this themselves.")
 
+    def expect(self, name: str) -> None:
+        """This app was just started. A big one can take a while on a busy computer."""
+        self._starting = (_words(name), time.monotonic() + STARTING_SECONDS)
+
     def use_window(self, name: str) -> str:
         """Continue in another window. Waits a little, as an app may still be starting."""
         wanted = _words(name)
         if not wanted:
             raise ComputerError("which window?")
-        end = time.monotonic() + 7
+        app, until = self._starting
+        end = max(time.monotonic() + 7, until if set(app) & set(wanted) else 0)
         while True:
             self._check()
             for window in self.ui.windows():
@@ -248,6 +267,10 @@ class Screen:
         if item is not None:
             known = self.items.get(int(item))
             now = self.ui.again(known) if known else None
+            if known and known.name and (not now or now.name != known.name):
+                # Programs often draw everything again. If only one thing has this name, it is still clear.
+                same = [i for w in (window, *self.ui.popups(window)) for i in self.ui.items(w) if (i.kind, i.name) == (known.kind, known.name)]
+                now = same[0] if len(same) == 1 else None
             if not known or not now or now.name != known.name:
                 raise ComputerError(f"[{item}] isn't there any more. Use read_screen.")
             return now
@@ -276,29 +299,50 @@ class Screen:
     def called(self, item: Item) -> str:
         return " ".join((item.name or item.label).split())[:80]
 
-    def risk_of_click(self, item: Item) -> bool:
-        """True if the owner has to say yes first."""
+    def risk_of_click(self, item: Item, asked: str = "") -> bool:
+        """True if the owner has to say yes first. |asked|: their order."""
         if item.kind in ("field", "document", "text", "slider"):
             return False
         if self.window.program == "calculatorapp.exe" and item.name.startswith("Clear"):
             return False  # only the number on the display
-        return not item.name or sounds_risky(item.name)
+        online = self.window.program in BROWSERS or self.window.program in CHATS
+        if not item.name:
+            return online or self._about_something_critical()
+        if is_critical(item.name):
+            return True
+        if not sounds_risky(item.name) or _has(_words(asked), _words(item.name)):  # "press OK"
+            return False
+        return online or self._about_something_critical()
 
-    def risk_of_typing(self, text: str, asked: str) -> bool:
+    def _about_something_critical(self) -> bool:
+        """An OK or Yes can be the answer to "Delete this forever?"."""
+        texts = [w.title for w in (self.window, *self.ui.popups(self.window))]
+        found = [i for w in (self.window, *self.ui.popups(self.window)) for i in self.ui.items(w)]
+        if len(found) > 60:  # a whole program has such buttons anyway, so only a question in it counts
+            return any(is_critical(i.name) for i in found if i.kind == "text" and re.search(r"[?؟]", i.name))
+        return any(is_critical(t) for t in texts + [i.name for i in found if i.kind in ("text", "button", "")])
+
+    def risk_of_typing(self, text: str, asked: str, item: Item | None = None) -> bool:
         """What is typed into a web page can leave the computer at once, so it must be the owner's own words."""
+        if self._allowed().program not in BROWSERS:
+            return False
         said = set(_words(asked))
-        return self._allowed().program in BROWSERS and any(w not in said for w in _words(text))
+        new = [w for w in _words(text) if w not in said]
+        at = item or self.ui.focused()
+        if at and _SEARCH_FIELD.search(f"{at.name} {at.label}"):  # "ابحث عن الفيزياء" may become "physics lectures"
+            return len(new) > 3 or any(re.search(r"\d", w) for w in new) or "@" in text
+        return bool(new)
 
-    def risk_of_key(self, key: str) -> bool:
+    def risk_of_key(self, key: str, asked: str = "") -> bool:
         window = self._allowed()
         self._front()  # or it would be about the chat the owner just typed in
         at = self.ui.focused()
         if key in ("enter", "space") and at and at.kind in PRESSED:
-            return self.risk_of_click(at)
+            return self.risk_of_click(at, asked)
         if key == "enter":
             if window.program in BROWSERS or window.program in CHATS or not at:
                 return not (at and _SEARCH_FIELD.search(f"{at.name} {at.label}"))
-            return window.kind == "#32770"  # a question: Enter would answer it
+            return window.kind == "#32770" and self._about_something_critical()  # a question: Enter would answer it
         if key == "delete":
             return not (at and at.kind in ("field", "document"))
         return False

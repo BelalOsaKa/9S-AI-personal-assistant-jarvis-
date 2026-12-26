@@ -109,11 +109,13 @@ class SyncResult {
 }
 
 class ChatReply {
-  const ChatReply(this.text, {required this.saved, this.tools = const []});
+  const ChatReply(this.text, {required this.saved, this.tools = const [], this.ignored = false, this.goodbye = false});
 
   final String text;
   final bool saved; // it will arrive with the next sync
   final List<String> tools; // what 9S used for it
+  final bool ignored; // it wasn't meant for 9S: a TV, or someone else in the room
+  final bool goodbye; // the user needs nothing more
 }
 
 /// 9S answered, but said no. [status] is the HTTP code.
@@ -229,10 +231,11 @@ class NinesApi {
   /// Stops what 9S does in other windows.
   Future<void> stopWork() => _send('POST', '/api/stop', body: const {}, timeout: const Duration(seconds: 3));
 
-  Future<ChatReply> chat(String text, {bool spoken = false}) async {
-    final data = await _send('POST', '/api/chat', body: {'message': text, 'spoken': spoken}, timeout: const Duration(minutes: 6));
+  Future<ChatReply> chat(String text, {bool spoken = false, bool openMic = false}) async {
+    final data = await _send('POST', '/api/chat', body: {'message': text, 'spoken': spoken, 'open_mic': openMic}, timeout: const Duration(minutes: 6));
     return ChatReply(data['reply'] as String,
-        saved: data['saved'] as bool? ?? false, tools: (data['tools'] as List? ?? const []).cast<String>());
+        saved: data['saved'] as bool? ?? false, tools: (data['tools'] as List? ?? const []).cast<String>(),
+        ignored: data['ignored'] as bool? ?? false, goodbye: data['goodbye'] as bool? ?? false);
   }
 
   /// The words in a WAV recording, empty if nobody spoke, and whether 9S was called by name.

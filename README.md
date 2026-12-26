@@ -158,8 +158,10 @@ These rules are in the code (`nines/safety.py`), so they don't depend on the AI 
 - **Secrets are hidden** before any text goes to an AI, and from the saved chat: passwords, card numbers,
   login codes, API keys, Egyptian national ID numbers, and the keys in your `.env`. It can miss some, such as a
   password that is an ordinary word ("my password is sunshine"), so still avoid sending secrets.
-- **Risky actions wait for your "yes"** (or «نعم»). Today that is deleting a fact, and saving a fact while 9S is
-  reading a web page, file or email, and sending an email (you see the full text first). Any other message cancels it.
+- **Your order is enough for most things. Only critical ones wait for your "yes"** (or «نعم»): sending an email (you see
+  the full text first), restart and shutdown, deleting a folder with more than 20 files, more than five deletions at once or a
+  whole series of events. 9S also asks if you didn't clearly order it, or before it changes or deletes something after
+  reading a web page, a file or an email. Any other message cancels it.
 - **Text from pages and files is marked as untrusted**, and 9S only opens links that came from you or a search.
 - **`/log`** shows the last things 9S did.
 
@@ -182,7 +184,7 @@ block these two features.
 With Gmail connected on the **same Google account**, 9S also adds, changes and deletes events: *"remind me tomorrow at 5 to call
 Ahmed"*, *"ضيف امتحان الكنترول يوم الأحد الساعة 10"*, *"move the dentist to Monday"*, *"gym every Tuesday at 6 until June"*.
 
-- Adding happens right away. Changing or deleting waits for your yes.
+- Adding, changing and deleting happen right away. Only deleting a whole series of events waits for your yes.
 - Reminders go in the calendar too, so your phone rings even when the laptop is off. Ones less than two hours away stay in 9S only.
 - Events with other people in them are left to you, because Google would write to them.
 - Without Gmail, 9S gives you a link with everything filled in, and you press Save.
@@ -323,8 +325,13 @@ day.
 
 In the Windows app, press **Ctrl+Alt+9** anywhere, or the microphone in the chat, and talk in Arabic or English.
 It says "Yes, sir" when you call it or click it, and then listens (only a beep if **Read answers aloud** is off).
-9S notices when you stop, answers out loud, and listens again if it asked you something. Press the shortcut
-again to interrupt it. With music or people talking nearby it can't tell when you stop, so press the shortcut then too.
+9S notices when you stop, also over a fan or quiet music, and answers out loud. Press the shortcut again to interrupt it, or
+if loud music or people keep it from noticing that you stopped.
+
+**It goes on listening after each answer,** so give the next order without calling it. It stops when you say "thanks, that's
+all", "done" or «خلاص شكراً», after five minutes without a word, or when it only hears others five times in a row. Two falling
+notes mean that it stopped by itself. Until then, what it hears goes to Google or Groq to become text, also other people's
+words. To make it listen only when called, turn off **Keep listening after an answer** in Settings.
 
 To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name the English way, "nine ess".
 Then wait for "Yes, sir", or say your question right after the name and it skips that.
@@ -334,7 +341,8 @@ Then wait for "Yes, sir", or say your question right after the name and it skips
   stricter for two minutes.
 - Listening for the name happens on your computer. After that, or after the shortcut, what you say is sent to Google
   or Groq to become text, so don't say passwords. If the name wasn't really said, 9S ignores the text.
-- Risky actions still need your yes, and 9S never starts listening for that yes by itself.
+- Critical actions still need your yes. In a conversation you can say it aloud. A much quieter voice, such as a TV further away,
+  isn't listened to, but someone next to you could say it too.
 - **Its voice:** a natural man's voice, in Egyptian Arabic and English. Choose one of four in Settings and hear it at once.
   Google makes it with your Gemini key, so the answers that are read aloud go there, like the chat. If Google is busy,
   offline or your free quota is used up, the voice of Windows takes over by itself; you can also choose it for good.
@@ -353,8 +361,8 @@ Say or type it, in Arabic or English:
 | Work in a window | "click Save", "scroll down", "close this window", "open Settings and turn on dark mode", "اكتب في الوورد: ...", "دوس على حفظ" |
 | Files, on every drive | "find my physics report and open it", "what is on drive D?", "summarize the lecture in D:\Uni", "move it to the desktop", "how much space is left?" |
 
-- **It asks first** before it moves, renames or deletes anything, and before sleep, restart or shutdown. Deleted files go
-  to the Recycle Bin, and nothing is ever overwritten.
+- **It does what you order at once,** also moving, renaming and deleting, and shows what it did. Deleted files go to the Recycle
+  Bin, and nothing is ever overwritten. It asks first before restart, shutdown and big deletions.
 - **It can't run commands.** It opens apps from the Start menu only. Programs and scripts among your files are shown in
   their folder, not started.
 - **It can use every folder on every disk and USB stick.** It can look at Windows, installed programs and 9S itself, but
@@ -372,7 +380,7 @@ Say or type it, in Arabic or English:
 - **It works in your windows only when your own message asks for it.** Text on a page or in an email can't start it. The
   cloud above the character shows each step. **To stop it:** press Esc, click the mouse, click the character, press
   Ctrl+Alt+9 or say "9S".
-- **In a window it asks first** before anything that sounds like sending, buying, deleting or agreeing, before it presses
+- **In a window it asks first** before anything that sounds like sending, buying, deleting, installing or agreeing, before it presses
   Enter in a chat or types words into a web page that aren't yours. After your yes it goes on with the job. It never fills
   in passwords, codes or cards, and stays out of terminals, Task Manager, Windows security and password managers.
 - While it works in a window, the text of that window goes to the AI, or a picture of the screen if the program tells
@@ -429,7 +437,7 @@ Without pictures in `data/avatar`, 9S works the same, only without the character
 
 - [x] **Phase 5: voice.** Say "9S" and talk in Arabic or English, and it answers out loud
 - [x] **Phase 6: computer control.** Open apps and websites, find and manage files, volume, media, screenshots.
-  Risky actions wait for your yes
+  Critical actions wait for your yes
 - [x] **Phase 7: living avatar.** 9S as an animated pixel character that is always on the screen, with an animation for
   each thing it does. Ask it about what is on your screen
 - [x] **Phase 8: uses the screen for you.** When you tell it to, 9S reads the screen and works in it: it clicks, types,
