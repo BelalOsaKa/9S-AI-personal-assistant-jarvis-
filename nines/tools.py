@@ -23,6 +23,7 @@ from bs4 import BeautifulSoup
 
 from .computer import KINDS, MEDIA_KEYS, Computer, ComputerError
 from .alerts import Alerts
+from .choose import BASIC, GROUPS, missing_words
 from .documents import Documents
 from .events import REPEATS, OwnCalendar, Unsure
 from .jobs import Jobs
@@ -142,7 +143,35 @@ class Toolbox:
     def schemas(self) -> list[dict]:
         return [t.schema for t in self._tools.values()]
 
+    @property
+    def groups(self) -> set[str]:
+        """The groups of tools that work on this computer."""
+        return {g for g, (names, _) in GROUPS.items() if any(n in self._tools for n in names)}
+
+    def offered(self, groups: set[str]) -> list[dict]:
+        """The tools to send with a message: the basic ones, these groups, and a way to the rest."""
+        # Always in the same order, because an AI service is quicker with a beginning that it has seen before.
+        names = [*BASIC, *(n for g, (tools, _) in GROUPS.items() if g in groups for n in tools)]
+        out = [self._tools[n].schema for n in names if n in self._tools]
+        if rest := missing_words(groups, self.groups):
+            out.append(_schema(
+                "more_tools", "Get the tools for something you can't do with the ones you have. Call it at once, in the same turn, "
+                f"then go on with the order. {rest}",
+                {"groups": {"type": "array", "items": {"type": "string", "enum": sorted(self.groups - groups)}}}, ["groups"]))
+        return out
+
+    def _more_tools(self, groups) -> str:
+        wanted = {groups} if isinstance(groups, str) else {str(g) for g in groups or []}
+        found = wanted & self.groups or set(self.groups)  # a name that doesn't exist: better all than none
+        self.turn.groups |= found
+        return f"You have the tools for {', '.join(sorted(found))} now. Go on with the owner's order."
+
     async def run(self, name: str, arguments: str | dict) -> str:
+        if name == "more_tools":
+            try:
+                return self._more_tools((json.loads(arguments) if isinstance(arguments, str) else arguments).get("groups"))
+            except (ValueError, TypeError, AttributeError):
+                return self._more_tools(None)
         if name not in self._tools:
             return f"Error: unknown tool '{name}'."
         try:
@@ -874,17 +903,27 @@ class Toolbox:
         if not r:
             return "Error: no active reminder with that id. Use list_reminders."
         receipt = ("🗑️ اتلغى تذكير " if self.turn.arabic else "🗑️ Reminder cancelled ") + self.reminders.describe(r, self.turn.arabic)
-        if r["event"]:
+        if r["event"] and not self.can_change_events:
+            receipt += " · ⚠️ لسه موجود في الكالندر، امسحه من هناك" if self.turn.arabic else \
+                " · ⚠️ it is still in your calendar, so delete it there"
+        elif r["event"] and not await self.clean_calendar():
+            receipt += " · ⚠️ لسه في الكالندر، وهشيله أول ما أوصل لجوجل" if self.turn.arabic else \
+                " · ⚠️ it is still in your calendar; I'll take it out as soon as I can reach Google"
+        self.turn.receipts.append(receipt)
+        return f"Cancelled: {self.reminders.describe(r)}"
+
+    async def clean_calendar(self) -> bool:
+        """Take cancelled reminders out of Google Calendar. False if some had to stay; they are tried again later."""
+        if not self.can_change_events:
+            return True
+        for r in self.reminders.left_in_calendar():
             try:
-                if not self.can_change_events:
-                    raise GoogleError("the calendar isn't connected")
                 await asyncio.to_thread(self.calendar.remove, r["event"])
             except Exception as exc:
                 log.warning("a reminder couldn't be taken out of the calendar: %s", exc if isinstance(exc, GoogleError) else type(exc).__name__)
-                receipt += " · ⚠️ لسه موجود في الكالندر، امسحه من هناك" if self.turn.arabic else \
-                    " · ⚠️ it is still in your calendar, so delete it there"
-        self.turn.receipts.append(receipt)
-        return f"Cancelled: {self.reminders.describe(r)}"
+                return False
+            self.reminders.in_calendar(r["id"], "")
+        return True
 
     async def search_memory(self, query: str) -> str:
         facts = self.memory.search_facts(query)

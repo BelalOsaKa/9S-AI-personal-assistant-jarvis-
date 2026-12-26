@@ -159,8 +159,7 @@ String moodOf(NinesStore store, Talk talk, DateTime now) {
   }
   if (store.thinking) return _moodOfTool[store.activity] ?? 'working';
   if (store.link != Link.online) return 'offline';
-  // 9S forgets a question after half an hour, so the character stops asking then too.
-  if (store.asksForYes && now.millisecondsSinceEpoch / 1000 - store.messages.last.created < 30 * 60) return 'asking';
+  if (store.asksForYes) return 'asking';
   return 'idle';
 }
 

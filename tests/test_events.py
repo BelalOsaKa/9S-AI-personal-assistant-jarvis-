@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import icalendar
 import pytest
+from fastapi.testclient import TestClient
 from test_core import completion, make_settings, run
 from test_google import ICS_URL
 from test_safety import call, scripted
@@ -18,6 +19,7 @@ from nines.agent import open_calendar
 from nines.events import OwnCalendar
 from nines.google import Calendar, GoogleError
 from nines.safety import claims_event
+from nines.web import create_app
 
 CAIRO = ZoneInfo("Africa/Cairo")
 URL = ICS_URL.replace("/me/", "/me%40gmail.test/")
@@ -257,6 +259,25 @@ def test_reminders_are_in_the_calendar_too(tmp_path, cal, google):
     assert "Call mum" not in run(briefing.collect(tools, day)).split("REMINDERS")[0]
     assert run(tools.alerts._events(False, tomorrow - timedelta(minutes=5))) == []  # the reminder itself is enough
     run(tools.run("cancel_reminder", {"reminder_id": 1}))
+    assert not google.store
+
+
+def test_a_cancelled_reminder_leaves_the_calendar_when_google_is_back(tmp_path, cal, google):
+    agent, _ = talk(tmp_path, cal, [])
+    tools = agent.tools
+    for text in ("Call mum", "Call Ali"):
+        run(tools.run("set_reminder", {"text": text, "when": f"{datetime.now(CAIRO) + timedelta(days=1):%Y-%m-%d %H:%M}"}))
+    google.fail = httpx.ConnectError("x")
+    tools.turn.receipts.clear()
+    run(tools.run("cancel_reminder", {"reminder_id": 2}))
+    assert len(google.store) == 2 and "as soon as I can reach Google" in tools.turn.receipts[0]
+    google.fail = None
+    run(agent._tidy())
+    assert len(google.store) == 1 and not tools.reminders.left_in_calendar()
+    app = create_app(agent.settings, agent, start_telegram=False)
+    with TestClient(app, client=("127.0.0.1", 5000), base_url="http://localhost") as client:  # cancelled on the app's page
+        assert client.delete("/api/reminders/1").status_code == 200
+        assert client.get("/api/sync").json()["waiting"] == []
     assert not google.store
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import email
 import email.policy
 import imaplib
+import logging
 import re
 import smtplib
 import threading
@@ -24,6 +25,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from bs4 import BeautifulSoup
 
+log = logging.getLogger("nines.google")
 TIMEOUT = 25
 REMINDER_UID = "9s-reminder-"  # 9S's own reminders in the calendar, so it doesn't warn about them twice
 
@@ -144,11 +146,16 @@ def clean_email(subject: str, text: str) -> tuple[str, str]:
     return out[0], out[1]
 
 
-def _header(msg, name: str) -> str:
+def _words(raw) -> str:
+    """A subject, name or file name in readable form. Some senders write it wrongly; then it stays as it came."""
     try:
-        return " ".join(str(make_header(decode_header(str(msg.get(name, ""))))).split())
-    except (ValueError, LookupError):
-        return " ".join(str(msg.get(name, "")).split())
+        return " ".join(str(make_header(decode_header(str(raw)))).split())
+    except Exception:  # the parser has many ways to give up, and one email must not hide the others
+        return " ".join(str(raw).split())
+
+
+def _header(msg, name: str) -> str:
+    return _words(msg.get(name, ""))
 
 
 def _body(msg) -> str:
@@ -224,6 +231,15 @@ class Gmail:
         raw = next((d[1] for d in data or [] if isinstance(d, tuple)), None)
         if raw is None:
             return None
+        try:
+            mail = self._read(uid, raw)
+        except Exception as exc:
+            log.warning("an email couldn't be read: %s", type(exc).__name__)
+            mail = Mail(uid, "unknown sender", "", "(this email is written wrongly and can't be read)", "unknown date", "", [], "", "")
+        self.known[uid] = mail
+        return mail
+
+    def _read(self, uid: str, raw: bytes) -> Mail:
         msg = email.message_from_bytes(raw, policy=email.policy.compat32)
         name, address = parseaddr(_header(msg, "From"))
         # A mail can ask for replies to go elsewhere; that address is the one used and shown.
@@ -233,11 +249,9 @@ class Gmail:
         except (ValueError, TypeError):
             when = "unknown date"
         subject, text = clean_email(_header(msg, "Subject") or "(no subject)", _body(msg))
-        files = [str(make_header(decode_header(f))) for p in msg.walk() if (f := p.get_filename())]
-        mail = Mail(uid, name or address, address, subject, when, text, files,
-                    " ".join(msg.get("Message-ID", "").split()), " ".join(msg.get("References", "").split()))
-        self.known[uid] = mail
-        return mail
+        files = [_words(f) for p in msg.walk() if (f := p.get_filename())]
+        return Mail(uid, name or address, address, subject, when, text, files,
+                    " ".join(str(msg.get("Message-ID", "")).split()), " ".join(str(msg.get("References", "")).split()))
 
     def search(self, query: str = "in:inbox", limit: int = 8) -> list[Mail]:
         """Newest first. The query works like the search box in Gmail."""

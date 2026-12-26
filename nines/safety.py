@@ -96,18 +96,63 @@ class Redactor:
 
 # ---------- 2. asking first ----------
 
-_YES = {"yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "do it", "go ahead", "yes please",
-        "نعم", "ايوه", "ايوة", "ايوا", "اه", "اها", "موافق", "ماشي", "تمام", "اوك", "اوكي", "اكيد", "نفذ"}
-_NO = {"no", "n", "nope", "cancel", "stop", "don't", "dont", "no thanks",
-       "لا", "لاء", "الغي", "الغ", "الغاء", "بلاش", "كنسل", "لا شكرا"}
+# The words of an answer. Several can come together ("yes sir, go ahead and delete it"), but one word that isn't here
+# makes the answer unclear ("yes but tomorrow"), and then nothing is done.
+_YES = re.compile(r"yes|y|yeah|yep|yup|ya|ok|okay|okey|sure|confirm(?:ed)?|do|go|ahead|proceed|continue|definitely|absolutely|certainly|course|right|fine"
+                  r"|correct|approved?|agreed?|aywa|aiwa|aywah|tamam|mashy|mashi|"
+                  r"نعم|ا?يوه+|ايوا+|اها+|اه+|موافق|موافقه|ماشي|تمام|اوك|اوكي|اوكيه|اكيد|طبعا|نفذ|نفذها|نفذه|كمل|اتفضل|توكل|اعمل|اعملها|اعمله|اعملهم|عادي")
+_NO = re.compile(r"no|n|nope|nah|cancel|stop|dont|don't|not|never|leave|keep|"
+                 r"لا|لاء|لاا+|لأ|الغي|الغ|الغاء|الغيه|الغيها|بلاش|كنسل|متنفذش|ماتنفذش|متعملش|متعملهاش|متعملوش|ماتعملش|مش|اوعي|استني|وقف|سيبه|سيبها|سيبهم")
+_FILLER = re.compile(r"please|pls|sir|boss|9s|thanks|thank|you|now|it|this|that|them|these|those|both|all|the|and|of|for|me|to|just|i|am|i'm|im|want|mind|yet|"
+                     r"يا|من|فضلك|لو|سمحت|شكرا|دلوقتي|دلوقت|حالا|خلاص|بقي|ده|دي|دول|كله|كلهم|كلها|و|باشا|معلم|ريس|حبيبي|برنس|صاحبي|عايز|"
+                     r"file|files|folder|email|mail|message|event|reminder|fact|routine|button|الملف|الفولدر|المجلد|الايميل|الرساله|الموعد|الحدث|المعلومه|الروتين|الزرار")
+# "Delete it" and "send it" are a yes too, if that is what was asked.
+_VERBS = {
+    "delete": (re.compile(r"delete|remove|erase|trash|bin|امسح(?:ه|ها|هم)?|احذف(?:ه|ها|هم)?|شيل(?:ه|ها|هم)?"),
+               {"delete_file", "delete_calendar_event", "forget", "delete_routine"}),
+    "send": (re.compile(r"send|ابعت(?:ه|ها|هم)?|ارسل(?:ه|ها|هم)?"), {"send_email"}),
+    "move": (re.compile(r"move|rename|انقل(?:ه|ها|هم)?|سمي(?:ه|ها)?"), {"move_file", "change_calendar_event"}),
+    "change": (re.compile(r"change|update|reschedule|غير(?:ه|ها)?|عدل(?:ه|ها)?"), {"change_calendar_event", "update_fact"}),
+    "save": (re.compile(r"save|add|remember|احفظ(?:ه|ها)?|ضيف(?:ه|ها)?|سجل(?:ه|ها)?"), {"remember", "add_calendar_event", "save_routine"}),
+    "open": (re.compile(r"open|start|run|افتح(?:ه|ها)?|شغل(?:ه|ها)?"), {"open_app", "open_website", "run_routine", "use_window"}),
+    "click": (re.compile(r"click|press|دوس|اضغط"), {"click", "press_key"}),
+    "power": (re.compile(r"shut|shutdown|down|restart|reboot|sleep|turn|off|اقفل(?:ه)?|اطفي(?:ه)?"), {"computer_power", "close_window"}),
+    "close": (re.compile(r"close|اقفل(?:ه|ها)?"), {"close_window"}),
+}
+_NOT_THIS = re.compile(r"(?:don't|dont|do not|never) \w+(?: \w+)?|(?<!\S)(?:م|ما)(?:تمسح|تحذف|تبعت|ترسل|تنقل|تغير|تحفظ|تقفل|تفتح)\w*ش(?!\S)")
+# Words that change what is meant, so they never count as a name from the question.
+_TWIST = set("but except only instead if when after before later tomorrow tonight wait first then not بس الا غير لكن لو لما بعد قبل بكره الاول استني".split())
 APPROVAL_SECONDS = 30 * 60
 
 
-def yes_or_no(text: str) -> bool | None:
-    """True or False only when the whole message is a clear yes or no, else None."""
-    words = re.sub(r"[^\w\s']", " ", normalize(text)).lower()
-    words = " ".join(words.translate(str.maketrans("أإآ", "ااا")).split())
-    return True if words in _YES else False if words in _NO else None
+def yes_or_no(text: str, waiting: list[Pending] | None = None) -> bool | None:
+    """True or False only when the whole message is a clear yes or no to what is |waiting|, else None."""
+    said = re.sub(r"[^\w\s']", " ", normalize(text).replace("’", "'")).lower()
+    said = " ".join(said.translate(str.maketrans("أإآة", "اااه")).split())
+    tools = {p.tool for p in waiting or []}
+    no = _NOT_THIS.search(said) is not None
+    said = _NOT_THIS.sub(" ", said) if no else said
+    words = said.split()
+    yes = named = False
+    # The names in the question may be in the answer: "yes, delete old notes".
+    question = set(re.findall(r"\w+", normalize(waiting[0].description).lower())) - _TWIST \
+        if waiting and len(waiting) == 1 and waiting[0].tool != "send_email" else set()  # an email has too many words
+    for word in words:
+        verb = [able for pattern, able in _VERBS.values() if pattern.fullmatch(word)]
+        if _NO.fullmatch(word):
+            no = True
+        elif verb and tools and all(any(t in able for able in verb) for t in tools):
+            named = True
+        elif _YES.fullmatch(word):
+            yes = True
+        elif not (_FILLER.fullmatch(word) or word in question and not word.isdigit()):
+            return None
+    if no:
+        return None if yes or named else False
+    if yes:
+        return True
+    # "delete it", "امسحه"; but "delete" alone may be the start of something else
+    return True if named and (len(words) > 1 or re.search("(?:ه|ها|هم)$", words[0])) else None
 
 
 @dataclass
@@ -133,6 +178,7 @@ class Turn:
     steps: list[str] = field(default_factory=list)  # what was done there
     receipts: list[str] = field(default_factory=list)  # shown to the owner, written by code
     pending: list[Pending] = field(default_factory=list)
+    groups: set[str] = field(default_factory=set)  # the tools the AI gets, besides the basic ones (choose.py)
     sources: list[tuple[str, str]] = field(default_factory=list)  # title and link of what it remembered
 
 
@@ -171,6 +217,17 @@ def claims_event(answer: str) -> bool:
     text = re.sub("[\u064B-\u0652\u0640]", "", answer)
     return any(_EVENT.search(part) and not _NOT_DONE.search(part) and not part.rstrip().endswith(("?", "؟"))
                for part in re.split(r"(?<=[.?!؟\n])", text))
+
+
+_CANT = re.compile(
+    r"\b(?:i|i['’]m) (?:can['’]?t|cannot|am not able|not able|am unable|unable|don['’]?t have (?:access|a tool|the tools?|the ability|any way))\b"
+    r"|\b(?:no|without) access to your\b"
+    r"|(?<!\w)(?:مش (?:هقدر|قادر|بقدر|ممكن)|ماقدرش|مقدرش|ما أقدرش|مبقدرش|معنديش|ماعنديش|لا (?:أستطيع|استطيع|يمكنني|أملك|املك)|ليس لدي)(?!\w)", re.I)
+
+
+def says_it_cant(answer: str) -> bool:
+    """True if the AI says that it isn't able to do something. Then it may only be missing the tool."""
+    return _CANT.search(re.sub("[\u064B-\u0652\u0640]", "", answer)) is not None
 
 
 def link_was_seen(url: str, seen: str) -> bool:

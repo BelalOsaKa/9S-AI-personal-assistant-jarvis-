@@ -114,7 +114,7 @@ class _ChatPageState extends State<ChatPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Column(children: [
-              if (store.asksForYes) _YesNo(messages.last.text, onAnswer: _send),
+              if (store.asksForYes) _YesNo(store, onAnswer: _send),
               _TalkBar(widget.talk),
               _inputBar(),
             ]),
@@ -335,20 +335,31 @@ class _TalkBar extends StatelessWidget {
 }
 
 class _YesNo extends StatelessWidget {
-  const _YesNo(this.question, {required this.onAnswer});
+  const _YesNo(this.store, {required this.onAnswer});
 
-  final String question;
+  final NinesStore store;
   final void Function(String) onAnswer;
 
   @override
   Widget build(BuildContext context) {
-    final arabic = question.contains('«نعم»');
+    final question = store.question;
+    final arabic = question?.text.contains('«نعم»') ?? false;
+    final what = store.waiting.join('\n');
     return _Centered(
-      child: Row(children: [
-        FilledButton(
-            onPressed: () => onAnswer(arabic ? 'نعم' : 'yes'), child: Text(arabic ? 'نعم، نفّذ' : 'Yes, do it')),
-        const SizedBox(width: 10),
-        OutlinedButton(onPressed: () => onAnswer(arabic ? 'لا' : 'no'), child: Text(arabic ? 'لا، إلغاء' : 'No, cancel')),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        // Something came after the question, so say again what the yes is for.
+        if (question == null || question.id != store.messages.last.id)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(what, maxLines: 4, overflow: TextOverflow.ellipsis,
+                textDirection: arabic ? TextDirection.rtl : TextDirection.ltr),
+          ),
+        Row(children: [
+          FilledButton(
+              onPressed: () => onAnswer(arabic ? 'نعم' : 'yes'), child: Text(arabic ? 'نعم، نفّذ' : 'Yes, do it')),
+          const SizedBox(width: 10),
+          OutlinedButton(onPressed: () => onAnswer(arabic ? 'لا' : 'no'), child: Text(arabic ? 'لا، إلغاء' : 'No, cancel')),
+        ]),
       ]),
     );
   }

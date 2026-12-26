@@ -100,6 +100,12 @@ class Reminders:
                 db.execute("UPDATE reminders SET status='cancelled' WHERE id=?", (reminder_id,))
         return dict(row) if row else None
 
+    def left_in_calendar(self) -> list[dict]:
+        """Cancelled reminders that are still in Google Calendar, so the phone would ring."""
+        with self.memory.transaction() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM reminders WHERE status='cancelled' AND event!=''").fetchall()]
+
     def _next(self, due: float, repeat: str, now: float) -> float:
         # Adding days to a local time keeps the clock time when daylight saving changes.
         t = datetime.fromtimestamp(due, self.tz)

@@ -37,6 +37,8 @@ control of your Windows computer, a Windows app, a web page and a Telegram bot.
 | `nines/persona.py` | 9S's personality and rules (edit this to change how it talks). |
 | `nines/web.py` | Web app + API. Also starts the Telegram bot. |
 | `nines/telegram_bot.py` | Telegram bot that only answers you. |
+| `nines/choose.py` | Which tools fit a message, so the AI gets less to read and answers sooner. |
+| `nines/backup.py` | The daily backup, and putting one back. |
 | `nines/static/` | The web page. |
 | `app/` | The Windows app, later also Android and Linux (Flutter). |
 
@@ -117,6 +119,8 @@ Chat in the terminal instead:
 3. Put your own Telegram username in `.env` as `TELEGRAM_OWNER_ID=@yourname` and start 9S again.
 4. Send your bot any message. That links your account: from then on it answers only you, and can send you
    reminders. (No username? Leave it empty, message the bot, and it tells you the number to put there.)
+
+What you sent while 9S was off isn't carried out late: if it is more than ten minutes old, 9S asks first.
 
 ## 5. Your documents
 
@@ -207,6 +211,7 @@ Then restart 9S and ask: *"عندي ايه بكرة؟"*, *"any important emails 
 
 With Calendar or Gmail connected, 9S sends you your day every morning: events, reminders and emails that need
 attention. Set the time with `BRIEFING_TIME=08:00` in `.env` (empty = off), or type `/briefing` at any time.
+Without internet at that time, it waits and comes when you are online again, up to four hours later.
 
 ## Without internet
 
@@ -254,6 +259,21 @@ The app's tests: `cd app`, then `flutter test`.
 - **Habits:** when it has opened an app or website for you at the same time of day on four different days, it notes that.
 - **It is all on the Memory page,** where you can correct or delete it. It is saved on your computer, and the part that fits
   your message goes to the AI with it. 9S isn't meant to note health, religion, politics or passwords from your chats.
+
+
+## Backup
+
+Every day 9S puts a copy of its memory, what it studied, your keys, the app's settings and the character's pictures in the
+folder **9S backup** in your user folder (`C:\Users\you\9S backup`). It keeps the last seven days and one from each of the
+months before. Nothing is sent anywhere.
+
+- **That folder is on the same disk.** It helps when something is deleted or damaged, not when the laptop is lost or its disk
+  breaks. For that, put a USB stick or another disk in `.env`: `BACKUP_DIR=E:\9S`. It gets a copy whenever it is plugged in.
+- **The copies hold your keys,** so don't put them where others can read them.
+- **To put one back:** quit 9S from its icon near the clock, then run
+  `.venv\Scripts\python.exe -m nines --restore`. It takes the newest one, or the file you name. What 9S remembered until then
+  is kept in `data`, and your current keys and settings stay.
+- `.venv\Scripts\python.exe -m nines --backup` makes one now. `BACKUP=0` in `.env` turns the daily one off.
 
 ## Studying topics on the internet
 

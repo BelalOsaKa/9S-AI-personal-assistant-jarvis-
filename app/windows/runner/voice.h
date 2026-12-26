@@ -47,6 +47,9 @@ class Voice {
   void OnSound(WAVEHDR* buffer);
 
   bool SetWakeWord(bool on);
+  bool StartWakeWord();
+  void CheckMicrophone();
+  void KeepWatch();
   void OnWake(const WakeWord::Heard& heard);
 
   bool Listen(bool greet);
@@ -82,6 +85,15 @@ class Voice {
   std::deque<int16_t> recent_;  // the last seconds, only while "9S" is on
 
   WakeWord wake_word_;
+  // Sound can stop without an error: after sleep, or when a headset is unplugged. So it is checked
+  // every few seconds, and everything is opened again if needed.
+  bool wake_wanted_ = false;
+  bool wake_reported_ = false;  // what the Dart side was told
+  bool reopen_ = false;         // the laptop woke up
+  bool sound_ = false;          // some came since the microphone was opened
+  int checks_ = 0, failures_ = 0, silent_ = 0, wait_ = 0;
+  ULONGLONG last_sound_ = 0;
+  std::wstring microphone_name_;
 
   bool listening_ = false;
   std::vector<int16_t> recording_;

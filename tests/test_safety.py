@@ -13,7 +13,7 @@ from test_core import completion, make_agent, run
 
 from nines.memory import Memory
 from nines.reminders import Reminders
-from nines.safety import Redactor, link_was_seen, promises_reminder, yes_or_no
+from nines.safety import Pending, Redactor, link_was_seen, promises_reminder, yes_or_no
 from nines.telegram_bot import TelegramBot
 from nines.web import create_app
 
@@ -313,3 +313,53 @@ def test_a_stubborn_empty_promise_is_exposed(tmp_path):
     agent, requests = scripted(tmp_path, [completion("هفكرك بعد دقيقة.")] * 2)
     answer = run(agent.reply("فكرني بعد دقيقة أتمرن"))
     assert len(requests) == 2 and "▸ ⚠️ ما اتسجلش أي تذكير" in answer.text
+
+
+def waits(tool="delete_file", description="Move “old notes.txt” to the Recycle Bin"):
+    return [Pending(tool, {}, description)]
+
+
+@pytest.mark.parametrize("text", [
+    "yes sir", "yes do it", "yes, go ahead", "Yes, delete it", "yes please delete it", "of course", "sure, go ahead 9S", "delete it", "aywa",
+    "yes delete the file", "yes, delete old notes", "ايوه نفذ", "ايوه امسحه", "نعم نفذ", "طبعا", "امسحه", "اه امسح الملف", "تمام يا باشا", "أكيد", "ماشي خلاص", "ok thanks"])
+def test_longer_ways_to_say_yes(text):
+    assert yes_or_no(text, waits()) is True
+
+
+@pytest.mark.parametrize("text", ["no don't", "no thanks", "don't delete it", "not now", "never mind", "لا خلاص", "لا شكرا", "متمسحوش", "مش دلوقتي", "stop it",
+                                  "leave it", "do not do it"])
+def test_longer_ways_to_say_no(text):
+    assert yes_or_no(text, waits()) is False
+
+
+@pytest.mark.parametrize("text", [
+    "yes but tomorrow", "yes send it", "no, delete the other one", "no delete it", "yes delete the physics one", "delete", "ايوه بس مش ده", "لا امسحه",
+    "yes, and shut down", "what is it?", "thanks", "it", "yes delete old notes 2", "yes if it is old", "نعم بس بكرة", "why not", ""])
+def test_unclear_answers_do_nothing(text):
+    assert yes_or_no(text, waits()) is None
+
+
+def test_the_verb_must_fit_everything_that_waits():
+    two = waits() + waits("send_email", "Send this email")
+    assert yes_or_no("yes delete it", two) is None and yes_or_no("yes, do it", two) is True
+    mail = waits("send_email", "Send this email:\nthe meeting is at noon but we can change it")
+    assert yes_or_no("send it", mail) is True and yes_or_no("yes but change noon", mail) is None and yes_or_no("yes at noon", mail) is None
+
+
+def test_the_app_can_see_what_waits(tmp_path):
+    agent, requests = scripted(tmp_path, [call("forget", fact_id=1), completion("I'll delete it."), completion("Hi there")])
+    agent.memory.add_fact("Likes tea")
+    run(agent.reply("forget that I like tea", "web"))
+    assert agent.waiting_for("web") == ["Delete the saved fact “Likes tea”"] and agent.waiting_for("telegram") == []
+    run(agent.reply("yes", "telegram"))
+    assert agent.waiting_for("web") == [] and agent.memory.facts()  # dropped, and the AI is told so
+    assert "Not done, because the owner didn't confirm: Delete the saved fact" in requests[2]
+
+
+def test_a_yes_that_comes_too_late_is_explained(tmp_path):
+    agent, requests = scripted(tmp_path, [call("forget", fact_id=1), completion("I'll delete it.")])
+    agent.memory.add_fact("Likes tea")
+    run(agent.reply("forget that I like tea", "web"))
+    agent._pending_until = time.monotonic() - 1
+    assert agent.waiting_for("web") == []
+    assert "half an hour" in run(agent.reply("yes", "web")).text and agent.memory.facts() and len(requests) == 2

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -55,11 +56,15 @@ class NinesStore extends ChangeNotifier {
 
   List<Message> get messages => [..._shared, ..._local]..sort((a, b) => a.created.compareTo(b.created));
 
-  /// The last answer asks for a yes or no. Only 9S's own code writes lines starting with this.
-  bool get asksForYes {
-    final all = messages;
-    return !thinking && all.isNotEmpty && all.last.role == 'assistant' && all.last.text.contains('\n▸ ⏳ ');
-  }
+  /// 9S waits for a yes or no. It says so itself, because a reminder may have come after the question.
+  bool get asksForYes => !thinking && waiting.isNotEmpty;
+
+  /// What it does after a yes, in words.
+  List<String> waiting = const [];
+
+  /// The message with the question, if it is still here. Only 9S's own code writes lines starting with this.
+  Message? get question =>
+      messages.where((m) => m.role == 'assistant' && m.text.contains('\n▸ ⏳ ')).lastOrNull;
 
   void start() {
     _generation++;
@@ -68,6 +73,7 @@ class NinesStore extends ChangeNotifier {
     _local = [];
     _lastId = 0;
     _since = 0;
+    waiting = const [];
     _wakeUntil = null;
     api = _connect(settings);
     _set(Link.connecting);
@@ -144,7 +150,22 @@ class NinesStore extends ChangeNotifier {
       final first = _lastId == 0;
       final result = await api.sync(_lastId);
       if (generation != _generation) return;
-      var changed = false;
+      var changed = !listEquals(waiting, result.waiting ?? const []);
+      waiting = result.waiting ?? const [];
+      final last = result.last;
+      if (last != null && settings.lastSeen > max(last, 1)) {
+        // An older copy of its memory was put back, so its numbers start lower again.
+        settings
+          ..lastSeen = max(last, 1)
+          ..save();
+      }
+      if (last != null && _lastId > last) {
+        _lastId = 0;
+        _since = 0;
+        _shared = [];
+        notifyListeners();
+        return; // the next time gets everything
+      }
       if (result.since > _since) {
         // Someone pressed "New chat", here or on another device.
         _since = result.since;

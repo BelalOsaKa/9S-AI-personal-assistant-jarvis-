@@ -144,7 +144,8 @@ class Memory:
             rows = self._db.execute(
                 "SELECT id, role, content, channel, created FROM messages WHERE conversation=? AND id>? "
                 "AND created>? ORDER BY id DESC LIMIT ?", (conversation, after, since, limit)).fetchall()
-        return {"since": since, "messages": [dict(r) for r in reversed(rows)]}
+            last = self._db.execute("SELECT max(id) FROM messages").fetchone()[0] or 0
+        return {"since": since, "messages": [dict(r) for r in reversed(rows)], "last": last}
 
     def reset(self, conversation: str) -> None:
         """Start a fresh context. Old messages stay searchable."""

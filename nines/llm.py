@@ -26,6 +26,7 @@ SLOW_SPOKEN_SECONDS = 7  # the same when someone is waiting to hear the answer
 SLOW_PICTURE_SECONDS = 15  # pictures take longer to understand
 CAN_SEE = {"gemini", "openrouter"}  # providers whose models understand pictures
 REST_SECONDS = 600  # how long to skip a model that is overloaded or gone
+SLOW_REST_SECONDS = 60  # when another model was quicker; three times longer every time it happens again
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
@@ -111,6 +112,7 @@ class Provider:
         self.model = model
         self.enabled = settings.enabled
         self.cooldown_until = 0.0
+        self.slow = 0  # how often in a row another model had to help out
 
     @property
     def ready(self) -> bool:
@@ -139,7 +141,10 @@ class Provider:
             # Others say how long to wait in a header, Gemini says it in the text.
             wait = (re.match(r"([\d.]+)$", resp.headers.get("retry-after", ""))
                     or re.search(r'"retryDelay":\s*"([\d.]+)s"', resp.text))
-            raise Unavailable(f"{label}: free limit reached", float(wait.group(1)) if wait else 60.0)
+            seconds = float(wait.group(1)) if wait else 60.0
+            if "PerDay" in resp.text:  # Gemini says "try again in 20 seconds" even when the whole day is used up
+                seconds = max(seconds, REST_SECONDS)
+            raise Unavailable(f"{label}: free limit reached", seconds)
         if resp.status_code >= 400:
             error = f"{label}: HTTP {resp.status_code}: {' '.join(resp.text.split())[:300]}"
             if resp.status_code == 404 or resp.status_code >= 500:
@@ -190,7 +195,9 @@ class Router:
         return [n for n, models in self.providers.items() if any(p.enabled for p in models)]
 
     async def chat(self, messages: list[dict], tools: list[dict] | None = None,
-                   mode: str = "smart", spoken: bool = False) -> Reply:
+                   mode: str = "smart", spoken: bool = False, hurry: float = 0.0) -> Reply:
+        """|hurry|: someone is waiting. If a model hasn't answered after so many seconds, the next one is asked
+        too, and the first answer counts. 0 = one after the other, which saves the free limits."""
         models = [p for name in self.orders.get(mode, self.orders["smart"])
                   for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1] if p.enabled]
         if not models:
@@ -208,28 +215,62 @@ class Router:
         slow = SLOW_SECONDS if not spoken else SLOW_PICTURE_SECONDS if picture else SLOW_SPOKEN_SECONDS
         errors: list[LLMError] = []
         unreachable: set[str] = set()
-        for i, provider in enumerate(models):
-            if provider.base_url in unreachable:
-                continue
-            last = i == len(models) - 1
-            timeout = 180.0 if provider.name == "ollama" else 90.0 if last else slow
-            try:
-                reply = await provider.chat(self.client, messages, tools, timeout)
-                self._offline_until = 0.0
-                return reply
-            except NoConnection as exc:  # no rest for it: the internet can be back any moment
-                unreachable.add(provider.base_url)
-                errors.append(exc)
-            except Unavailable as exc:
-                provider.cooldown_until = time.monotonic() + exc.retry_after
-                errors.append(exc)
-            except Blocked as exc:
-                errors.append(exc)
-            except (LLMError, httpx.HTTPError) as exc:
-                provider.cooldown_until = time.monotonic() + 15
-                errors.append(exc if isinstance(exc, LLMError) else LLMError(
-                    f"{provider.name} ({provider.model}): no connection: {type(exc).__name__} {exc}"))
-            log.warning("model failed, trying next: %s", errors[-1])
+        waiting = list(models)
+        running: dict[asyncio.Task, tuple[Provider, float]] = {}
+
+        def ask_next(ready: bool = False) -> bool:
+            """Start asking the next model. |ready|: only one that isn't resting."""
+            while waiting:
+                if ready and not waiting[0].ready:
+                    return False
+                provider = waiting.pop(0)
+                if provider.base_url in unreachable:
+                    continue
+                timeout = 180.0 if provider.name == "ollama" else slow if waiting else 90.0
+                task = asyncio.create_task(provider.chat(self.client, messages, tools, timeout))
+                running[task] = provider, time.monotonic()
+                return True
+            return False
+
+        try:
+            ask_next()
+            while running:
+                helped = len(running) > 1
+                done, _ = await asyncio.wait(running, timeout=hurry if hurry and not helped else None,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    if not ask_next(ready=True):  # nobody to help, so wait for this one
+                        hurry = 0.0
+                    continue
+                for task in sorted(done, key=lambda t: running[t][1]):  # if both are there, the one that was asked first
+                    provider, started = running.pop(task)
+                    try:
+                        reply = task.result()
+                    except NoConnection as exc:  # no rest for it: the internet can be back any moment
+                        unreachable.add(provider.base_url)
+                        errors.append(exc)
+                    except Unavailable as exc:
+                        provider.cooldown_until = time.monotonic() + exc.retry_after
+                        errors.append(exc)
+                    except Blocked as exc:
+                        errors.append(exc)
+                    except (LLMError, httpx.HTTPError) as exc:
+                        provider.cooldown_until = time.monotonic() + 15
+                        errors.append(exc if isinstance(exc, LLMError) else LLMError(
+                            f"{provider.name} ({provider.model}): no connection: {type(exc).__name__} {exc}"))
+                    else:
+                        self._offline_until, provider.slow = 0.0, 0
+                        for late, asked in running.values():
+                            if asked <= started:  # this one was helped out, so the next step doesn't wait for it again
+                                late.cooldown_until = time.monotonic() + min(SLOW_REST_SECONDS * 3 ** late.slow, REST_SECONDS)
+                                late.slow += 1
+                        return reply
+                    log.warning("model failed, trying next: %s", errors[-1])
+                if not running:
+                    ask_next()
+        finally:
+            for task in running:
+                task.cancel()
         failed = AllFailed(errors)
         if failed.offline:
             self._offline_until = time.monotonic() + OFFLINE_SECONDS

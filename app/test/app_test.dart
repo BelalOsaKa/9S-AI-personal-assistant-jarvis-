@@ -34,7 +34,10 @@ class FakeApi extends NinesApi {
 
   @override
   Future<SyncResult> sync(int after) async =>
-      down != null ? throw down! : SyncResult(since, [for (final m in all) if (m.id > after && m.created > since) m]);
+      down != null ? throw down! : SyncResult(since, [for (final m in all) if (m.id > after && m.created > since) m],
+          waiting: waiting, last: all.length);
+
+  List<String> waiting = [];
 
   String doing = '';
   Duration thinks = Duration.zero;
@@ -57,6 +60,7 @@ class FakeApi extends NinesApi {
     if (text.startsWith('/')) return ChatReply('command: $text', saved: false);
     add('user', text);
     add('assistant', answer);
+    waiting = answer.contains('\n▸ ⏳ ') ? ['Delete a.txt'] : []; // as the real 9S does
     return ChatReply(answer, saved: true, tools: tools);
   }
 
@@ -374,9 +378,38 @@ void main() {
       api.answer = 'Ok.\n\n▸ ⏳ Not done yet. I need your OK:\n▸ ❓ Delete';
       await store.send('delete it');
       expect(store.asksForYes, isTrue);
+      final question = store.question!.id;
+      api.add('assistant', '🔔 Reminder: drink water', channel: 'reminder'); // comes after the question
+      await store.sync();
+      expect(store.asksForYes, isTrue);
+      expect(store.question!.id, question);
+      expect(store.waiting, ['Delete a.txt']);
+      api.waiting = []; // answered elsewhere, too late, or 9S was restarted
+      await store.sync();
+      expect(store.asksForYes, isFalse);
       api.answer = '✅ Done';
       await store.send('yes');
       expect(store.asksForYes, isFalse);
+    });
+
+    test('an older copy of the memory does not silence notifications', () async {
+      for (var i = 0; i < 5; i++) {
+        api.add('user', 'x');
+      }
+      await begin();
+      expect(store.settings.lastSeen, 5);
+      api.all.removeRange(2, 5);
+      await store.sync();
+      await store.sync();
+      expect((store.messages.length, store.settings.lastSeen), (2, 2));
+      final told = <String>[];
+      store.onNotification = (text) async {
+        told.add(text);
+        return true;
+      };
+      api.add('assistant', '🔔 Reminder: tea', channel: 'reminder');
+      await store.sync();
+      expect(told, ['🔔 Reminder: tea']);
     });
 
     test('errors are shown and nothing is lost', () async {
@@ -597,6 +630,15 @@ void main() {
       expect(inPieces([SpokenPart('${'a' * 200}. ${'b' * 200}. c.', arabic: false)]).length, 2);
     });
 
+    test('says so when the microphone is gone, and when it is back', () async {
+      await talk.setWakeWord(true);
+      port.event('wakeWord', false);
+      expect((talk.wakeWordOn, talk.problem.contains('microphone is gone')), (false, true));
+      expect(store.settings.wakeWord, isTrue); // still wanted
+      port.event('wakeWord', true);
+      expect((talk.wakeWordOn, talk.problem), (true, ''));
+    });
+
     test('follows a conversation', () async {
       body.onEvent!('tap', {});
       await settle();
@@ -623,7 +665,9 @@ void main() {
       await settle();
       expect(shell.notes, ['(window)']);
       expect(port.calls, isEmpty);
-      expect(moodOf(store, talk, DateTime.now().add(const Duration(minutes: 31))), 'idle');
+      api.waiting = []; // after half an hour 9S forgets the question
+      await store.sync();
+      expect(moodOf(store, talk, DateTime.now()), 'idle');
     });
 
     test('shows each thing while it happens, and reacts to words', () async {
@@ -758,6 +802,7 @@ void main() {
 
   testWidgets('every page opens, wide and narrow', (tester) async {
     final api = FakeApi()
+      ..waiting = ['مسح a.txt']
       ..add('user', 'ازيك')
       ..add('assistant', 'أهلاً **بيك**\n\n▸ ⏳ لسه ما اتنفذش، محتاج موافقتك:\n▸ ❓ مسح\n▸ اكتب «نعم» عشان أنفذ، أو «لا» عشان ألغي.');
     final store = NinesStore(tempSettings(), FakeShell(), brain: FakeBrain(), connect: (_) => api)..start();

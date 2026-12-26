@@ -25,6 +25,8 @@ class WakeWord {
   bool Start(HWND window, UINT message, const wchar_t* wav = nullptr);
   void Stop();
   bool running() const { return grammar_ != nullptr; }
+  // The sound stopped: the laptop slept, or the microphone is gone. Known after Next(). Start again.
+  bool ended() const { return ended_; }
 
   // Whether |phrase| stands out: said clearly after a pause, as people do when they call someone.
   // |before| is the sound just before it. Words from a TV or a conversation rarely do.
@@ -37,6 +39,7 @@ class WakeWord {
   Microsoft::WRL::ComPtr<ISpRecognizer> recognizer_;
   Microsoft::WRL::ComPtr<ISpRecoContext> context_;
   Microsoft::WRL::ComPtr<ISpRecoGrammar> grammar_;
+  bool ended_ = false;
 };
 
 #endif  // RUNNER_WAKE_WORD_H_

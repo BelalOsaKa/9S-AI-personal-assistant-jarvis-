@@ -103,7 +103,7 @@ def test_talking_uses_the_quick_models(tmp_path, text, spoken, mode):
     agent = make_agent(tmp_path, None)
     used = []
 
-    async def chat(messages, tools=None, mode="smart", spoken=False):
+    async def chat(messages, tools=None, mode="smart", spoken=False, hurry=0.0):
         used.append(mode)
         return Reply("hi", [], "test", "test")
 

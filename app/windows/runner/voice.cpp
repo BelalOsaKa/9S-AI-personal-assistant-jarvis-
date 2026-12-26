@@ -15,6 +15,9 @@ namespace {
 constexpr UINT kWakeMessage = WM_APP + 10;
 constexpr UINT kSpeechMessage = WM_APP + 11;
 constexpr int kShortcutId = 1;
+constexpr UINT_PTR kWatchTimer = 9101;
+constexpr UINT kWatchMs = 2000;
+constexpr ULONGLONG kSilentMs = 4000;  // a buffer comes every 50 ms, so this is long
 
 constexpr int kRate = Endpointer::kRate;
 constexpr size_t kBufferSamples = kRate / 20;  // 50 ms
@@ -89,6 +92,19 @@ UINT ChooseMicrophone() {
     if (!wireless(i)) return i;
   }
   return WAVE_MAPPER;
+}
+
+std::wstring MicrophoneName() {
+  UINT device = ChooseMicrophone();
+  if (device == WAVE_MAPPER) {
+    DWORD standard = WAVE_MAPPER, flags = 0;
+    ::waveInMessage(reinterpret_cast<HWAVEIN>(static_cast<UINT_PTR>(WAVE_MAPPER)), DRVM_MAPPER_PREFERRED_GET,
+                    reinterpret_cast<DWORD_PTR>(&standard), reinterpret_cast<DWORD_PTR>(&flags));
+    device = standard;
+  }
+  WAVEINCAPSW caps{};
+  if (device == WAVE_MAPPER || ::waveInGetDevCapsW(device, &caps, sizeof(caps)) != MMSYSERR_NOERROR) return L"";
+  return caps.szPname;
 }
 
 // Makes a woman's voice sound closer to a man's.
@@ -197,6 +213,7 @@ Voice::Voice(HWND window, flutter::BinaryMessenger* messenger) : window_(window)
 }
 
 Voice::~Voice() {
+  ::KillTimer(window_, kWatchTimer);
   if (shortcut_) ::UnregisterHotKey(window_, kShortcutId);
   wake_word_.Stop();
   CloseMicrophone();
@@ -237,6 +254,10 @@ bool Voice::OpenMicrophone() {
     CloseMicrophone();
     return false;
   }
+  last_sound_ = ::GetTickCount64();
+  sound_ = false;
+  microphone_name_ = MicrophoneName();
+  KeepWatch();
   return true;
 }
 
@@ -258,9 +279,63 @@ void Voice::CloseMicrophoneIfUnused() {
   if (!listening_ && !wake_word_.running()) CloseMicrophone();
 }
 
+void Voice::KeepWatch() {
+  if (wake_wanted_ || microphone_) {
+    ::SetTimer(window_, kWatchTimer, kWatchMs, nullptr);
+  } else {
+    ::KillTimer(window_, kWatchTimer);
+  }
+}
+
+void Voice::CheckMicrophone() {
+  while (const auto heard = wake_word_.Next()) OnWake(*heard);  // also notices that its sound ended
+  bool lost = reopen_ || (microphone_ && ::GetTickCount64() - last_sound_ > kSilentMs);
+  // Another microphone is the standard now, for example of a headset.
+  if (!lost && microphone_ && !listening_ && ++checks_ % 5 == 0) {
+    const std::wstring name = MicrophoneName();
+    lost = !name.empty() && name != microphone_name_;
+  }
+  if (lost) {
+    reopen_ = false;
+    failures_ = 0;
+    if (microphone_ && !sound_) ++silent_;
+    wait_ = std::min(silent_, 14);
+    wake_word_.Stop();
+    if (listening_) {
+      Cancel();
+      Send("nothing");
+    }
+    CloseMicrophone();
+  }
+  if (wake_wanted_ && !listening_ && (!wake_word_.running() || wake_word_.ended())) {
+    if (wait_ > 0) {
+      --wait_;
+    } else if (StartWakeWord()) {
+      failures_ = 0;
+    } else {
+      ++failures_;
+      wait_ = std::min(failures_, 14);  // at most every half minute
+    }
+  }
+  if (wake_wanted_ && !listening_) {
+    const bool on = wake_word_.running() && sound_;
+    // Right after waking up it often needs a second try. That isn't worth a message.
+    if (on != wake_reported_ && (on || failures_ >= 3 || silent_ >= 2)) {
+      wake_reported_ = on;
+      Send("wakeWord", flutter::EncodableValue(on));
+    }
+  }
+  KeepWatch();
+}
+
 void Voice::OnSound(WAVEHDR* buffer) {
   const auto* samples = reinterpret_cast<const int16_t*>(buffer->lpData);
   const size_t count = buffer->dwBytesRecorded / 2;
+  if (count) {
+    last_sound_ = ::GetTickCount64();
+    sound_ = true;
+    silent_ = 0;
+  }
   if (wake_word_.running()) {
     recent_.insert(recent_.end(), samples, samples + count);
     if (recent_.size() > kRecentSamples) {
@@ -290,14 +365,24 @@ void Voice::OnSound(WAVEHDR* buffer) {
 // ---- "9S" ----
 
 bool Voice::SetWakeWord(bool on) {
+  wake_wanted_ = on;
+  failures_ = silent_ = wait_ = 0;
   if (on && !wake_word_.running()) {
-    if (OpenMicrophone()) wake_word_.Start(window_, kWakeMessage);
+    StartWakeWord();
   } else if (!on) {
     wake_word_.Stop();
     recent_.clear();
+    CloseMicrophoneIfUnused();
   }
+  KeepWatch();
+  return wake_reported_ = wake_word_.running();
+}
+
+bool Voice::StartWakeWord() {
+  const bool on = OpenMicrophone() && wake_word_.Start(window_, kWakeMessage);
+  if (!on) wake_word_.Stop();
   CloseMicrophoneIfUnused();
-  return wake_word_.running();
+  return on;
 }
 
 void Voice::OnWake(const WakeWord::Heard& heard) {
@@ -528,6 +613,13 @@ std::optional<LRESULT> Voice::HandleMessage(UINT message, WPARAM wparam, LPARAM 
     case kSpeechMessage:
       OnSpeechEvents();
       return 0;
+    case WM_TIMER:
+      if (wparam != kWatchTimer) break;
+      CheckMicrophone();
+      return 0;
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) reopen_ = true;
+      break;  // for Flutter too
     case WM_HOTKEY:
       if (wparam == kShortcutId) Send("shortcut");
       return 0;

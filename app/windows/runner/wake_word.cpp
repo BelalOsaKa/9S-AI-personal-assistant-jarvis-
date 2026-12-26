@@ -156,6 +156,7 @@ void WakeWord::Stop() {
   grammar_ = nullptr;
   context_ = nullptr;
   recognizer_ = nullptr;
+  ended_ = false;
 }
 
 bool WakeWord::CalledClearly(const int16_t* before, size_t before_count, const int16_t* phrase, size_t count) {
@@ -175,6 +176,7 @@ std::optional<WakeWord::Heard> WakeWord::Next() {
   if (!context_) return std::nullopt;
   SPEVENT event{};
   while (context_->GetEvents(1, &event, nullptr) == S_OK) {
+    if (event.eEventId == SPEI_END_SR_STREAM) ended_ = true;
     if ((event.eEventId != SPEI_RECOGNITION && event.eEventId != SPEI_FALSE_RECOGNITION) ||
         event.elParamType != SPET_LPARAM_IS_OBJECT || !event.lParam) {
       continue;

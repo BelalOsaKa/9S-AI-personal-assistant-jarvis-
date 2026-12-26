@@ -1,11 +1,13 @@
 """Tests for Calendar, Gmail, the briefing and the Telegram owner. Nothing here uses the internet:
 Gmail is a tiny local server that speaks IMAP, and sending is captured."""
 
+import asyncio
 import imaplib
 import json
 import re
 import socketserver
 import threading
+import time
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -279,7 +281,121 @@ def test_briefing_gets_no_tools_and_survives_failures(tmp_path, gmail, calendar)
     assert "Gym" in plain and "refused the login" in plain
 
 
+def test_an_email_written_wrongly_does_not_hide_the_others(gmail, monkeypatch):
+    bad = ("From: =?utf-8?b?2KPYrdmF2K8=?= <a@uni.test>\r\nSubject: =?utf-8?b?abc?= hello\r\nMIME-Version: 1.0\r\n"
+           "Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nHi\r\n"
+           "--x\r\nContent-Type: application/pdf; name=\"=?utf-8?b?abc?=\"\r\n\r\n\r\n--x--\r\n")
+    monkeypatch.setitem(MAILS, "12", bad)
+    broken, good = gmail.search()
+    assert good.subject == "Lab report" and "hello" in broken.subject and broken.text == "Hi" and len(broken.files) == 1
+    monkeypatch.setattr("nines.google._body", lambda msg: 1 / 0)  # something nobody thought of
+    assert ["can't be read" in m.subject for m in gmail.search()] == [True, True]
+
+
+def test_the_briefing_waits_for_the_internet(tmp_path, gmail, calendar):
+    def no_net(request):
+        raise httpx.ConnectError("x")
+    agent, requests = scripted(tmp_path, [completion("Good morning!")])
+    working, agent.router.client = agent.router.client, httpx.AsyncClient(transport=httpx.MockTransport(no_net))
+    agent.tools.gmail, agent.tools.calendar = gmail, calendar
+    now = datetime(2030, 10, 7, 8, tzinfo=CAIRO)
+    write = lambda **kw: run(briefing.write(agent.router, agent.tools, now, False, **kw))  # noqa: E731
+    with pytest.raises(briefing.NotYet) as later:
+        write(wait_for_net=True)
+    assert later.value.offline
+    said = write()  # the last chance, or when the owner asks for it
+    assert "no internet" in said and "couldn't read it" not in said and "no reminders" in said
+    agent.router.client, gmail.password = working, "wrong-secret"
+    with pytest.raises(briefing.NotYet) as later:
+        write(wait_for_net=True, wait_for_all=True)
+    assert not later.value.offline
+
+
+def test_a_briefing_that_failed_is_tried_again_that_day(tmp_path, monkeypatch, gmail, calendar):
+    agent, _ = scripted(tmp_path, [], briefing_time="08:00")
+    agent.tools.gmail, agent.tools.calendar = gmail, calendar
+    told, asked = [], []
+
+    async def write(*args, wait_for_net, wait_for_all):
+        asked.append((wait_for_net, wait_for_all))
+        if len(asked) <= 5:
+            raise briefing.NotYet(offline=len(asked) <= 2)
+        return "Good morning"
+    clock = iter([datetime(2030, 10, 7, 8, m, tzinfo=CAIRO) for m in range(0, 60, 3)])
+    monkeypatch.setattr("nines.agent.datetime", type("Clock", (), {"now": staticmethod(lambda tz=None: next(clock))}))
+    monkeypatch.setattr(briefing, "write", write)
+    monkeypatch.setattr(briefing, "TRY_AGAIN_SECONDS", 0)
+    agent.on_reminder = told.append
+
+    async def wait():
+        task = asyncio.create_task(agent._watch_briefing())
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if told:
+                break
+        task.cancel()
+    run(wait())
+    assert told == ["Good morning"] and asked[:5] == [(True, True)] * 5 and asked[5] == (True, False)  # not for ever
+    monkeypatch.setattr(briefing, "TRY_AGAIN_SECONDS", 180)
+    assert briefing.last_chance(datetime(2030, 10, 7, 11, 58, tzinfo=CAIRO), "08:00")
+    assert not briefing.last_chance(datetime(2030, 10, 7, 11, 40, tzinfo=CAIRO), "08:00")
+
+
 # ---------- telegram owner ----------
+
+def old_orders(tmp_path, texts, replies=()):
+    agent, requests = scripted(tmp_path, list(replies))
+    bot, sent = TelegramBot(agent, "token", "7"), []
+
+    async def fake_call(method, **params):
+        if method == "sendMessage":
+            sent.append(params["text"])
+    bot.call = fake_call
+
+    def message(text, hours=0.0, user=7):
+        return {"date": int(time.time() - hours * 3600), "chat": {"id": user, "type": "private"}, "from": {"id": user}, "text": text}
+    run(bot.handle_all([message(t, hours=20) for t in texts]))
+    return bot, sent, requests, message
+
+
+def test_old_orders_from_telegram_wait_for_a_yes(tmp_path):
+    bot, sent, requests, message = old_orders(tmp_path, ["volume 100", "call Ali"], [completion("a"), completion("b"), completion("c")])
+    assert len(sent) == 1 and "volume 100" in sent[0] and "Shall I do it now?" in sent[0] and not requests
+    run(bot.handle_all([message("yes, do it")]))
+    assert sent[1:] == ["a", "b"] and "volume 100" in requests[0] and "call Ali" in requests[1]
+    run(bot.handle_all([message("yes")]))  # only once
+    assert sent[3:] == ["c"]
+
+
+@pytest.mark.parametrize("said, answer", [("no", "I'll leave it"), ("what time is it?", "five")])
+def test_old_orders_are_dropped_without_a_yes(tmp_path, said, answer):
+    bot, sent, requests, message = old_orders(tmp_path, ["volume 100"], [completion("five")])
+    run(bot.handle_all([message(said)]))
+    assert answer in sent[1] and not any("volume 100" in r for r in requests) and bot.old == []
+
+
+def test_new_and_foreign_messages_are_as_before(tmp_path):
+    bot, sent, requests, message = old_orders(tmp_path, [], [completion("hello")])
+    run(bot.handle_all([message("volume 100", hours=20, user=5), message("volume 90", hours=20), message("hi", hours=0.05)]))
+    assert sent[0] == "hello" and len(sent) == 2 and "volume 90" in sent[1] and "volume 100" not in sent[1]
+
+
+def test_the_bot_goes_on_when_the_menu_cannot_be_set(tmp_path, monkeypatch):
+    agent, _ = scripted(tmp_path, [])
+    bot, asked = TelegramBot(agent, "token", "7"), []
+
+    async def fake_call(method, **params):
+        asked.append(method)
+        if method == "setMyCommands":
+            raise httpx.ConnectError("x")
+        if method == "getUpdates":
+            raise asyncio.CancelledError
+        return {}
+    bot.call = fake_call
+    with pytest.raises(asyncio.CancelledError):
+        run(bot._listen())
+    assert asked == ["getMe", "setMyCommands", "getUpdates"]
+
 
 def test_telegram_username_links_to_one_account(tmp_path):
     agent, _ = scripted(tmp_path, [completion("hello"), completion("again")])

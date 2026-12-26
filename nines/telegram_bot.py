@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from datetime import datetime
 
 import httpx
 
 from .agent import Agent
+from .reminders import is_arabic
+from .safety import yes_or_no
 
 log = logging.getLogger("nines.telegram")
 
 MAX_LEN = 4000  # Telegram's limit is 4096 characters per message
+OLD_SECONDS = 600  # a message that waited longer than this isn't carried out before the owner says so
 
 
 def split_message(text: str, limit: int = MAX_LEN) -> list[str]:
@@ -26,6 +31,10 @@ def split_message(text: str, limit: int = MAX_LEN) -> list[str]:
     return [p for p in parts if p.strip()] or ["…"]
 
 
+def _text(message: dict) -> str:
+    return message.get("text") or message.get("caption") or ""
+
+
 class TelegramBot:
     def __init__(self, agent: Agent, token: str, owner_id: str):
         self.agent = agent
@@ -33,6 +42,7 @@ class TelegramBot:
         self.api = f"https://api.telegram.org/bot{token}"
         self.client = httpx.AsyncClient(timeout=70)
         self.offset = 0
+        self.old: list[str] = []  # sent while 9S was off, and waiting for a yes
 
     async def call(self, method: str, **params) -> dict:
         resp = await self.client.post(f"{self.api}/{method}", json=params)
@@ -66,12 +76,34 @@ class TelegramBot:
         for part in split_message(text):
             await self.call("sendMessage", chat_id=chat_id, text=part)
 
+    async def _ask_about_old(self, chat_id: int, messages: list[dict]) -> None:
+        """"Volume 100" from last night may be the last thing the owner wants now."""
+        self.old += [_text(m) for m in messages]
+        lines = [f"• {datetime.fromtimestamp(m['date'], self.agent.tools.tz):%d/%m %H:%M}  {_text(m)[:300]}" for m in messages]
+        if is_arabic(" ".join(self.old)):
+            await self.send(chat_id, "كنت مقفول لما بعتلي ده، فمعملتش حاجة منه:\n" + "\n".join(lines) + "\n\nأعمله دلوقتي؟ (نعم / لا)")
+        else:
+            await self.send(chat_id, "I was off when you sent this, so I haven't done it:\n" + "\n".join(lines) + "\n\nShall I do it now? (yes / no)")
+
+    async def handle_all(self, messages: list[dict]) -> None:
+        """New messages, oldest first. The old ones from the owner are only asked about."""
+        old = [m for m in messages if _text(m) and time.time() - m.get("date", time.time()) > OLD_SECONDS
+               and m["chat"].get("type", "private") == "private" and self.owner and self._is_owner(m.get("from", {}))]
+        for message in messages:
+            if message not in old:
+                try:
+                    await self.handle(message)
+                except Exception:
+                    log.exception("failed to handle a Telegram message")
+        if old:  # last, so that the owner's next message can be the answer
+            await self._ask_about_old(old[0]["chat"]["id"], old)
+
     async def handle(self, message: dict) -> None:
         chat_id = message["chat"]["id"]
         if message["chat"].get("type", "private") != "private":
             return  # never answer in a group, where others would read it
         user_id = str(message.get("from", {}).get("id", ""))
-        text = message.get("text") or message.get("caption") or ""
+        text = _text(message)
         if not self.owner:
             await self.send(chat_id, f"Hi! Your Telegram id is {user_id}.\n"
                                      f"Put TELEGRAM_OWNER_ID={user_id} in the .env file and restart 9S.")
@@ -82,12 +114,18 @@ class TelegramBot:
         if not text:
             await self.send(chat_id, "I can only read text for now. Voice notes are coming soon.")
             return
-        typing = asyncio.create_task(self._keep_typing(chat_id))
-        try:
-            answer = await self.agent.reply(text, channel="telegram")
-        finally:
-            typing.cancel()
-        await self.send(chat_id, answer.text)
+        old, self.old = self.old, []
+        wanted = yes_or_no(text) if old else None
+        if wanted is False:
+            await self.send(chat_id, "تمام، سبته." if is_arabic(text) else "OK, I'll leave it.")
+            return
+        for order in old if wanted else [text]:
+            typing = asyncio.create_task(self._keep_typing(chat_id))
+            try:
+                answer = await self.agent.reply(order, channel="telegram")
+            finally:
+                typing.cancel()
+            await self.send(chat_id, answer.text)
 
     async def _keep_typing(self, chat_id: int) -> None:
         try:
@@ -133,7 +171,7 @@ class TelegramBot:
     async def _listen(self) -> None:
         me = await self._connect()
         log.info("Telegram bot @%s is listening", me.get("username"))
-        await self.call("setMyCommands", commands=[
+        commands = [
             {"command": "help", "description": "What I can do"},
             {"command": "fast", "description": "Quick answer"},
             {"command": "smart", "description": "Careful answer"},
@@ -143,7 +181,11 @@ class TelegramBot:
             {"command": "log", "description": "What I did recently"},
             {"command": "docs", "description": "Documents I can search"},
             {"command": "reset", "description": "Fresh conversation"},
-        ])
+        ]
+        try:
+            await self.call("setMyCommands", commands=commands)
+        except Exception as exc:  # it is only the menu, so it must not stop the bot
+            log.warning("couldn't set the menu in Telegram: %s", exc or type(exc).__name__)
         failing = 0
         while True:
             try:
@@ -160,13 +202,12 @@ class TelegramBot:
             if failing:
                 log.info("Telegram is back")
                 failing = 0
-            for update in updates:
-                self.offset = update["update_id"] + 1
-                if "message" in update:
-                    try:
-                        await self.handle(update["message"])
-                    except Exception:
-                        log.exception("failed to handle a Telegram message")
+            if updates:
+                self.offset = updates[-1]["update_id"] + 1
+                try:
+                    await self.handle_all([u["message"] for u in updates if "message" in u])
+                except Exception:
+                    log.exception("failed to handle Telegram messages")
 
     async def aclose(self) -> None:
         await self.client.aclose()

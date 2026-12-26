@@ -54,6 +54,8 @@ class Settings:
     computer_control: bool = False
     all_drives: bool = True
     learn_from_chats: bool = True
+    backup_folder: Path | None = None  # a copy of the memory every day; None is off
+    backup_second: Path | None = None  # one more, on a USB stick for example
 
 
 def load_settings() -> Settings:
@@ -100,5 +102,7 @@ def load_settings() -> Settings:
         computer_control=sys.platform == "win32" and _env("COMPUTER_CONTROL", "1").lower() in ("1", "true", "yes"),
         all_drives=_env("ALL_DRIVES", "1").lower() in ("1", "true", "yes"),
         learn_from_chats=_env("LEARN_FROM_CHATS", "1").lower() in ("1", "true", "yes"),
+        backup_folder=Path.home() / "9S backup" if _env("BACKUP", "1").lower() in ("1", "true", "yes") else None,
+        backup_second=Path(second) if (second := _env("BACKUP_DIR")) else None,
         docs_semantic=_env("DOCS_SEMANTIC", "1").lower() in ("1", "true", "yes"),
     )

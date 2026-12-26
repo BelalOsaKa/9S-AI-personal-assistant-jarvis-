@@ -123,10 +123,14 @@ class Talk extends ChangeNotifier {
     ], _turn);
   }
 
+  static const _cantHear = "Windows couldn't open the microphone or its English speech recogniser.";
+
   Future<void> setWakeWord(bool on, {bool save = true}) async {
     wakeWordOn = await port.setWakeWord(on);
-    problem = on && !wakeWordOn ? "Windows couldn't open the microphone or its English speech recogniser." : '';
+    problem = on && !wakeWordOn ? _cantHear : '';
     if (save) {
+      // Otherwise it goes on trying, because the microphone may not be ready right after Windows starts.
+      if (on && !wakeWordOn) await port.setWakeWord(false);
       store.settings
         ..wakeWord = wakeWordOn
         ..save();
@@ -186,6 +190,14 @@ class Talk extends ChangeNotifier {
         _woken = true;
         misheard = false;
         _set(TalkState.listening);
+      case 'wakeWord': // the microphone was lost for a while, or is back
+        wakeWordOn = value! as bool;
+        if (!wakeWordOn) {
+          problem = "I can't hear you: the microphone is gone. I keep trying.";
+        } else if (state == TalkState.quiet) {
+          problem = '';
+        }
+        notifyListeners();
       case 'level' when state == TalkState.listening:
         level = value! as double;
         notifyListeners();

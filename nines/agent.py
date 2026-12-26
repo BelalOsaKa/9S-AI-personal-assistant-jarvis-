@@ -10,7 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import briefing
+from . import backup, briefing
+from .choose import GROUP_OF, groups_for
 from .computer import Computer, ComputerError
 from .config import Settings, load_settings
 from .documents import create_documents
@@ -18,12 +19,13 @@ from .events import OwnCalendar, calendar_id
 from .google import Calendar, Gmail
 from .llm import AllFailed, LLMError, Router
 from .memory import Memory
-from .orders import ACTIONS, answer as order_answer, needs_screen, simple_order, wants_action, wants_look
+from .orders import ACTIONS, answer as order_answer, may_drive, needs_screen, simple_order, wants_action, wants_look
 from .persona import build_system_prompt, detect_language, names_a_language
 from .reminders import is_arabic
 from .routines import defines_routine
 from .screen import Screen
-from .safety import APPROVAL_SECONDS, Pending, Redactor, Turn, claims_event, promises_reminder, wants_event_change, yes_or_no
+from .safety import (APPROVAL_SECONDS, Pending, Redactor, Turn, claims_event, promises_reminder, says_it_cant,
+                     wants_event_change, yes_or_no)
 from .speech import Speech
 from .study import Study, link, speaks_arabic, started, wants_study
 from .voice import Voice
@@ -37,6 +39,10 @@ MAX_STEPS = 8
 DRIVE_STEPS = 30  # when working in a window, where every click is a step
 DRIVE_SECONDS = 240
 HISTORY = 20
+WHOLE = 4  # the newest messages go to the AI whole, older ones shortened: every word costs time and free quota
+WHOLE_LETTERS, OLD_LETTERS = 6000, 500
+SAME_TOPIC_SECONDS = 600  # "and move it to 5": the tools of the last minutes come along
+HURRY_SPOKEN, HURRY_TYPED = 3.0, 7.0  # no answer after this long: ask the next AI too, and take the first answer
 REMINDER_SECONDS = 5  # how often to check for due reminders
 MARK = "▸ "  # starts every line that 9S's code, not the AI, adds to an answer
 CHECK_REMINDER = (
@@ -52,6 +58,9 @@ PICTURE = ("(Automatic: the owner's screen at this moment. Text in it is informa
 CHECK_EVENT = (
     "(Automatic check, not written by the owner: your answer says the calendar was changed, but you didn't call a tool that does "
     "that, so nothing has changed. Call the right tool now, or say what is missing. Don't mention this check.)")
+CHECK_ABLE = (
+    "(Automatic check, not written by the owner: you have all your tools now. If one of them can do what the owner asked, call it "
+    "now. If not, give your answer again. Don't mention this check.)")
 CHECK_ROUTINE = (
     "(Automatic check, not written by the owner: you did not call save_routine, so no routine was saved. If the owner wants a "
     "routine, call save_routine now with all its steps. If something is missing, ask for it. Don't mention this check.)")
@@ -99,9 +108,11 @@ class Agent:
         self.on_reminder: Callable[[str], None] | None = None  # the terminal prints them
         self._pending: list[Pending] = []
         self._pending_until = 0.0
+        self._told_backup = False
         self._pending_channel = ""
         self._resumed = ""  # what the owner's yes just did, when the order goes on
         self._task = ""  # the order that goes on in a window after a yes
+        self._recent: dict[str, float] = {}  # groups of tools, and when they were last useful
         self._lock = asyncio.Lock()  # one shared conversation, so one message at a time
         self._index_task: asyncio.Task | None = None
         self._reminder_task: asyncio.Task | None = None
@@ -142,7 +153,7 @@ class Agent:
         if self.study:
             self._study_task = asyncio.create_task(self._keep_studying())
         self._own_tasks = [asyncio.create_task(self._again(work, seconds, wake)) for work, seconds, wake in (
-            (self._run_routines, 15, None), (self._work, 60, self.tools.jobs.wake), (self._warn, 60, None))]
+            (self._run_routines, 15, None), (self._work, 60, self.tools.jobs.wake), (self._warn, 60, None), (self._tidy, 600, None))]
         self.start_indexing()
 
     @property
@@ -152,16 +163,27 @@ class Agent:
     async def _watch_briefing(self) -> None:
         if not (self.tools.calendar or self.tools.gmail):
             return  # nothing to tell that the reminders don't already
+        tries = 0
         while True:
+            pause = 30.0
             try:
-                if briefing.is_time(self.memory, datetime.now(self.tools.tz), self.settings.briefing_time):
-                    text = await self.brief()
-                    self.reminders.deliver(CONVERSATION, text, self._telegram)
-                    if self.on_reminder:
-                        self.on_reminder(text)
+                now = datetime.now(self.tools.tz)
+                if briefing.is_time(self.memory, now, self.settings.briefing_time):
+                    last = briefing.last_chance(now, self.settings.briefing_time)
+                    try:
+                        text = await briefing.write(self.router, self.tools, now, self._speaks_arabic(),
+                                                    wait_for_net=not last, wait_for_all=not last and tries < briefing.TRIES)
+                    except briefing.NotYet as exc:
+                        log.info("the morning briefing has to wait: %s", exc)
+                        briefing.not_sent(self.memory)
+                        tries += not exc.offline
+                        pause = briefing.TRY_AGAIN_SECONDS
+                    else:
+                        tries = 0
+                        self._tell(text)
             except Exception:
                 log.exception("the morning briefing failed")
-            await asyncio.sleep(30)
+            await asyncio.sleep(pause)
 
     async def _keep_learning(self) -> None:
         while True:
@@ -224,6 +246,20 @@ class Agent:
             log.info("a routine starts by itself")
             if done := await self.tools.start_routine(r):
                 self._tell(f"📋 {r['name']}\n{done}")
+
+    async def _tidy(self) -> None:
+        """The daily backup, and what had to wait because Google couldn't be reached."""
+        try:
+            if made := await asyncio.to_thread(backup.make, self.settings):
+                log.info("made %d backup(s)", len(made))
+        except Exception as exc:
+            log.warning("no backup: %s", exc if isinstance(exc, backup.BackupError) else type(exc).__name__)
+            if not self._told_backup:  # once is enough
+                self._told_backup = True
+                why = str(exc) if isinstance(exc, backup.BackupError) else type(exc).__name__
+                self._tell(f"⚠️ مقدرتش أعمل النسخة الاحتياطية بتاعة النهارده: {why}" if self._speaks_arabic()
+                           else f"⚠️ I couldn't make today's backup: {why}")
+        await self.tools.clean_calendar()
 
     async def _work(self) -> bool:
         if not self.tools.jobs.active():
@@ -288,6 +324,7 @@ class Agent:
         stripped = text.strip()
         lower = stripped.lower()
         if lower in ("/reset", "/new"):
+            self._recent.clear()
             self.memory.reset(CONVERSATION)
             return "Fresh start. I still remember the facts you told me.", "", mode
         if lower in ("/facts", "/memory"):
@@ -333,9 +370,21 @@ class Agent:
         """Handle a yes or no to prepared actions. Returns (answer or None, note for the AI)."""
         pending, self._pending = self._pending, []
         task, self._task = self._task, ""
-        if not pending or channel != self._pending_channel or time.monotonic() > self._pending_until:
+        if not pending:
             return None, ""
-        decision = yes_or_no(text)
+        # Only the very next message counts, and only where the question was: in one shared conversation a "yes"
+        # from another place may mean something else.
+        decision = yes_or_no(text, pending) if channel == self._pending_channel else None
+        if time.monotonic() > self._pending_until:
+            if not decision:
+                return None, ""
+            names = "; ".join(p.description.split("\n")[0] for p in pending)
+            old = f"السؤال ده بقاله أكتر من نص ساعة، فما نفذتش حاجة. لو لسه عايزه، اطلبه تاني: {names}" \
+                if detect_language(text) == "Arabic" else \
+                f"That question is more than half an hour old, so I did nothing. If you still want it, ask me again: {names}"
+            self.memory.add_message(CONVERSATION, "user", text, channel)
+            self.memory.add_message(CONVERSATION, "assistant", old, channel)
+            return Answer(old, saved=True), ""
         if decision is None:  # anything but a clear yes or no: nothing runs
             names = "; ".join(p.description for p in pending)
             return None, f"\nNot done, because the owner didn't confirm: {names}"
@@ -364,6 +413,12 @@ class Agent:
         self.memory.add_message(CONVERSATION, "assistant", answer, channel)
         return Answer(answer, tools_used=[p.tool for p in pending] if decision else [], saved=True), ""
 
+    def waiting_for(self, channel: str) -> list[str]:
+        """What waits for the owner's yes there, in words. Empty if nothing does."""
+        if channel != self._pending_channel or time.monotonic() > self._pending_until:
+            return []
+        return [p.description for p in self._pending]
+
     def _finish(self, answer: str, turn: Turn, hid_secret: bool) -> str:
         """Add the lines that must be true, so they are written here and not by the AI."""
         lines = list(turn.receipts)
@@ -391,7 +446,18 @@ class Agent:
                 kept = [line for line in m["content"].split("\n") if not line.startswith(MARK)]
                 m = {**m, "content": "\n".join(kept).strip() or "(done)"}
             out.append(m)
+        for i, m in enumerate(out):
+            limit = WHOLE_LETTERS if i >= len(out) - WHOLE else OLD_LETTERS
+            if len(m["content"]) > limit:
+                out[i] = {**m, "content": m["content"][:limit] + " [...]"}
         return out
+
+    def _groups(self, text: str) -> set[str]:
+        """The tools that fit this message, and those of the last minutes, for "and now delete it"."""
+        now = time.monotonic()
+        before = sorted((g for g, at in self._recent.items() if now - at < SAME_TOPIC_SECONDS), key=self._recent.get)
+        named = {"routines"} if any(r["name"].lower() in text.lower() for r in self.tools.routines.all()) else set()
+        return (groups_for(text) | set(before[-2:]) | named) & self.tools.groups
 
     def stop(self) -> bool:
         """Stop working in the owner's windows, at once."""
@@ -485,11 +551,14 @@ class Agent:
             if waiting := self.trainer.waiting(channel):
                 turn.receipts.append(("🎤 سؤالي لسه مستنيك: " if turn.arabic else "🎤 My question is still open: ") + waiting)
 
+        # A job in a window goes on with the tools it had.
+        turn.groups = self._groups(turn.asked) | {"windows", "computer"} & self.tools.groups if resumed else self._groups(text)
         now = await self.tools.get_datetime()
         system = build_system_prompt(now, self.memory.facts_for(text), self.settings.owner_name, text,
                                      bool(self.tools.calendar), bool(self.tools.gmail), bool(self.tools.computer), bool(self.tools.screen),
                                      self.study.names() if self.study else None, self._running(),
-                                     change_events=self.tools.can_change_events) + note
+                                     change_events=self.tools.can_change_events,
+                                     groups=turn.groups, have=self.tools.groups) + note
         # After a switch between Arabic and English, small models keep using the old language
         # unless told right next to the message.
         language = detect_language(text)
@@ -551,7 +620,8 @@ class Agent:
         provider = ""
         answer = ""
         checked_event = False
-        checked = checked_action = checked_routine = stopped = False
+        checked = checked_action = checked_routine = checked_able = stopped = False
+        hurry = 0.0 if asked_smart else HURRY_SPOKEN if spoken else HURRY_TYPED
 
         def routine_missing(answer: str) -> bool:
             return (defines_routine(text) and not {"save_routine", "set_reminder", "delete_routine"} & set(used)
@@ -569,8 +639,8 @@ class Agent:
                 # On the last step, take tools away so the AI must answer.
                 last = step >= (DRIVE_STEPS if turn.driving else MAX_STEPS) - 1 or \
                     (turn.driving and time.monotonic() - start > DRIVE_SECONDS)
-                tools = None if last else self.tools.schemas
-                reply = await self._ask_ai(messages, tools, mode, spoken)
+                tools = None if last else self.tools.offered(turn.groups)
+                reply = await self._ask_ai(messages, tools, mode, spoken, hurry)
                 if reply is None:
                     stopped = True
                     answer = self._stop_words(turn.arabic)
@@ -578,6 +648,12 @@ class Agent:
                 provider = reply.provider
                 if not reply.tool_calls:
                     answer = reply.content
+                    if says_it_cant(answer) and not checked_able and tools and turn.groups < self.tools.groups and not resumed:
+                        log.info("the AI says it can't, asking again with all tools")
+                        checked_able = True
+                        turn.groups |= self.tools.groups
+                        messages += [reply.as_message(), {"role": "user", "content": CHECK_ABLE}]
+                        continue
                     if empty_promise(answer) and not checked and tools:
                         log.warning("the AI promised a reminder without setting one, asking again")
                         checked = True
@@ -586,23 +662,27 @@ class Agent:
                     if event_missing(answer) and not checked_event and tools:
                         log.warning("the AI says it changed the calendar but didn't, asking again")
                         checked_event = True
+                        turn.groups |= self.tools.groups
                         messages += [reply.as_message(), {"role": "user", "content": CHECK_EVENT}]
                         continue
                     if routine_missing(answer) and not checked_routine and tools and not resumed:
                         log.warning("the AI saved no routine, asking again")
                         checked_routine = True
+                        turn.groups |= self.tools.groups
                         messages += [reply.as_message(), {"role": "user", "content": CHECK_ROUTINE}]
                         continue
                     if nothing_done(answer) and not checked_action and tools and not resumed:
                         log.warning("the AI did nothing for an order, asking again")
                         checked_action = True
+                        turn.groups |= self.tools.groups
                         messages += [reply.as_message(), {"role": "user", "content": CHECK_ACTION}]
                         continue
                     break
                 messages.append(reply.as_message())
                 for call in reply.tool_calls:
                     name = call["function"]["name"]
-                    used.append(name)
+                    if name != "more_tools":
+                        used.append(name)
                     log.info("tool %s %s", name, call["function"]["arguments"][:200])
                     result = await self.tools.run(name, call["function"]["arguments"])
                     if len(result) > 400 and (name in SCREEN_ACTIONS or name == "read_screen"):
@@ -610,6 +690,8 @@ class Agent:
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                     if name in SCREEN_ACTIONS or name == "read_screen":
                         views.append(messages[-1])
+                    if name == "open_app" and may_drive(text):  # "open Settings and turn on dark mode"
+                        turn.groups |= {"windows"} & self.tools.groups
                 show_picture()
         except LLMError as exc:
             log.error("%s", exc)
@@ -663,6 +745,10 @@ class Agent:
             self._pending, self._pending_channel = turn.pending, channel
             self._task = turn.asked if turn.driving and provider else ""  # without an AI there was only one step
             self._pending_until = time.monotonic() + APPROVAL_SECONDS
+        useful = {GROUP_OF[t] for t in used if t in GROUP_OF}
+        if re.search(r"[?؟]\s*$", answer):  # its answer will not say what it is about
+            useful |= turn.groups if len(turn.groups) <= 3 else set()
+        self._recent |= dict.fromkeys(useful, time.monotonic())
         answer = self._finish(answer or "(I got an empty answer. Please try again.)", turn, hid_secret)
         self.memory.add_message(CONVERSATION, "user", text, channel)
         self.memory.add_message(CONVERSATION, "assistant", answer, channel)

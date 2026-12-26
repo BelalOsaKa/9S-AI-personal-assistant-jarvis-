@@ -17,6 +17,10 @@ def log_to_file() -> None:
 if __name__ == "__main__":
     if "--log" in sys.argv:
         log_to_file()
+    if "--backup" in sys.argv or "--restore" in sys.argv:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        from .backup import main as backup
+        sys.exit(backup(sys.argv[1:]))
     if "--check-google" in sys.argv:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         from .check import main

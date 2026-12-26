@@ -100,10 +100,12 @@ class Job {
 typedef Doings = ({List<Routine> routines, List<Job> jobs, String step, Map<String, bool> alerts});
 
 class SyncResult {
-  const SyncResult(this.since, this.messages);
+  const SyncResult(this.since, this.messages, {this.waiting, this.last});
 
   final double since; // when the current chat began
   final List<Message> messages;
+  final List<String>? waiting; // what 9S does after a yes, in words
+  final int? last; // the newest message 9S has, in any chat
 }
 
 class ChatReply {
@@ -213,7 +215,8 @@ class NinesApi {
   Future<SyncResult> sync(int after) async {
     final data = await _send('GET', '/api/sync', query: {'after': '$after'}) as Map<String, dynamic>;
     return SyncResult((data['since'] as num).toDouble(),
-        [for (final m in data['messages'] as List) Message.fromJson(m as Map<String, dynamic>)]);
+        [for (final m in data['messages'] as List) Message.fromJson(m as Map<String, dynamic>)],
+        waiting: (data['waiting'] as List?)?.cast<String>(), last: data['last'] as int?);
   }
 
   /// Can take minutes when the free AI models are busy.

@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -156,7 +156,8 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
 
     @app.get("/api/sync", dependencies=[Depends(check_auth)])
     async def sync(request: Request, after: int = 0):
-        return request.app.state.agent.memory.sync(CONVERSATION, after)
+        agent = request.app.state.agent
+        return {**agent.memory.sync(CONVERSATION, after), "waiting": agent.waiting_for("web")}
 
     @app.get("/api/reminders/active", dependencies=[Depends(check_auth)])
     async def active_reminders(request: Request):
@@ -164,11 +165,12 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
         return [{k: r[k] for k in keys} for r in request.app.state.agent.reminders.active()]
 
     @app.delete("/api/reminders/{reminder_id}", dependencies=[Depends(check_auth)])
-    async def cancel_reminder(reminder_id: int, request: Request):
+    async def cancel_reminder(reminder_id: int, request: Request, later: BackgroundTasks):
         agent = request.app.state.agent
         if not agent.reminders.cancel(reminder_id):
             raise HTTPException(404, "That reminder is already gone.")
         agent.tools.log.add("app", "cancel_reminder", {"reminder_id": reminder_id}, "done by owner")
+        later.add_task(agent.tools.clean_calendar)  # the app doesn't have to wait for Google
         return {"ok": True}
 
     @app.get("/api/facts", dependencies=[Depends(check_auth)])
