@@ -108,9 +108,9 @@ def test_something_else_in_between(tmp_path):
 
 
 def test_a_question_is_not_an_answer(tmp_path):
-    agent = agent_with(tmp_path, said(kind="answer", facts=[], say="I can't."), completion("Twelve."))
+    agent = agent_with(tmp_path, said(kind="answer", facts=[], say="I can't."), completion("Paris."))
     run(agent.reply("interview me"))
-    assert run(agent.reply("what's 15% of 80?")).text.startswith("Twelve.")
+    assert run(agent.reply("what's the capital of France?")).text.startswith("Paris.")
 
 
 def test_only_in_the_same_channel_and_not_forever(tmp_path, monkeypatch):

@@ -1,16 +1,23 @@
 """python -m nines --check-google: says whether Google Calendar and Gmail are connected.
+python -m nines --check-claude: says whether 9S can use Claude Code.
 
-It prints only counts, never an event, a mail, the link or the password.
+They print only counts and yes or no, never an event, a mail, a link, a password or an account.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import subprocess
+import time
 from datetime import datetime
 
+from .claude_code import ClaudeCode, clean_env, find_claude, hidden
 from .config import Settings, load_settings
 from .events import OwnCalendar, calendar_id
 from .google import Calendar, Gmail, GoogleError
+from .llm import LLMError
 
 
 def check_google(settings: Settings, calendar=Calendar, gmail=Gmail, own=OwnCalendar) -> list[str]:
@@ -55,3 +62,40 @@ def main() -> None:
     print("\n".join(lines))
     if any(line.startswith("[OK]") for line in lines):
         print("Now quit 9S from the tray icon and open it again, so it uses them.")
+
+
+def check_claude(settings: Settings, command: list[str] | None = None) -> list[str]:
+    command = command or [c for c in [find_claude()] if c]
+    if not command:
+        return ["[NO]  Claude Code isn't installed. See the README, “Claude for harder work”."]
+    try:
+        status = json.loads(subprocess.run([*command, "auth", "status"], capture_output=True, timeout=30, env=clean_env(),
+                                           stdin=subprocess.DEVNULL, **hidden()).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return [f"[NO]  Claude Code is installed, but it didn't start properly ({type(exc).__name__})."]
+    if not status.get("loggedIn"):
+        return ["[OK]  Claude Code is installed.", "[NO]  It isn't signed in. Run: claude auth login"]
+    if status.get("authMethod") != "claude.ai":  # a key would cost money
+        return ["[OK]  Claude Code is installed.", "[NO]  It is signed in with an API key, not with your Claude plan, and that "
+                "can cost money. Run: claude auth login"]
+    out = ["[OK]  Claude Code is installed and signed in with your Claude plan."]
+    one = settings.providers["claude"]
+    claude, start = ClaudeCode(one, one.model), time.monotonic()
+    claude.command = command
+    claude.remember_in(settings.data_dir / "claude.json", settings.claude_daily)
+    tool = [{"type": "function", "function": {"name": "get_time", "description": "The time now", "parameters": {"type": "object", "properties": {}}}}]
+    try:
+        reply = asyncio.run(claude.chat(None, [{"role": "system", "content": "Use a tool for the time."},
+                                               {"role": "user", "content": "What time is it?"}], tool, 90))
+        seconds = f"{time.monotonic() - start:.1f} seconds"
+        out.append(f"[OK]  Claude answered in {seconds} and asked for 9S's tool correctly." if reply.tool_calls else
+                   f"[NO]  Claude answered in {seconds}, but didn't use 9S's tool.")
+    except LLMError as exc:
+        out.append(f"[NO]  {exc}")
+    out.append(f"[OK]  9S uses it for harder work, at most {settings.claude_daily} requests a day." if one.enabled else
+               "[--]  9S doesn't use it yet: put CLAUDE_CODE=1 in .env.")
+    return out
+
+
+def claude_main() -> None:
+    print("\n".join(check_claude(load_settings())))

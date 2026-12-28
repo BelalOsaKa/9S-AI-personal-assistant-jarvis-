@@ -12,7 +12,7 @@ import re
 from .orders import _plain, may_drive, may_look, needs_screen
 
 BASIC = ("web_search", "read_webpage", "remember", "update_fact", "forget", "search_memory", "set_reminder", "list_reminders",
-         "cancel_reminder", "open_app", "open_website", "search_knowledge", "search_documents")
+         "cancel_reminder", "open_app", "open_website", "search_knowledge", "search_documents", "calculate")
 
 # name: (its tools, what it is for in the words the AI reads)
 GROUPS: dict[str, tuple[tuple[str, ...], str]] = {
@@ -20,7 +20,7 @@ GROUPS: dict[str, tuple[tuple[str, ...], str]] = {
                  "the owner's events, lectures, exams and appointments"),
     "email": (("check_email", "read_email", "send_email"), "read and send Gmail"),
     "files": (("find_files", "list_folder", "read_file", "open_file", "create_folder", "move_file", "delete_file",
-               "read_document", "list_documents"), "find, read, open, move, rename and delete files and folders; free space"),
+               "read_document", "list_documents", "connect_folder", "disconnect_folder"), "find, read, open, move, rename and delete files and folders; free space; connect the owner's lecture folders"),
     "computer": (("set_volume", "control_media", "take_screenshot", "computer_power", "look_at_screen"),
                  "volume, music, screenshots, lock and shut down, and seeing the owner's screen"),
     "windows": (("read_screen", "use_window", "click", "type_text", "press_key", "scroll", "close_window"),
@@ -49,7 +49,7 @@ _ABOUT = {
     "email": _any(r"e ?mail|g?mail\b|gmail|inbox|unread|send|reply|repl(?:y|ies)|write to|letter|message",
                   r"ايميل|اميل|جيميل|بريد|الوارد|ابعت|ارسل|رد علي|رساله|رسايل|رسائل|راسل"),
     "files": _any(
-        r"file|folder|director|document|docs?\b|pdf|download|desktop|drive|disk|partition|usb|flash|storage|space|zip|path|recycle"
+        r"connect|disconnect|file|folder|director|document|docs?\b|pdf|download|desktop|drive|disk|partition|usb|flash|storage|space|zip|path|recycle"
         r"|lecture|note|slide|sheet|assignment|homework|book|chapter|section|report|cv\b|resume|presentation|excel|power ?point|word\b"
         r"|picture|photo|image|find|where|locate|summari|read\b|course|material|syllabus|" + _CHANGE.split("|امسح")[0],
         r"ملف|فايل|فولدر|مجلد|مستند|بي دي اف|تنزيل|داونلود|ديسكتوب|سطح المكتب|بارتشن|بارتيشن|درايف|قرص|فلاش|مساحه|محاضر|مذكر|ملخص|لخص"

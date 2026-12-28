@@ -223,6 +223,7 @@ const _topics = {
   'goals': 'Goals',
   'people': 'People',
   'likes': 'What you like',
+  'lesson': 'Learned from mistakes',
   'other': 'Other',
 };
 
@@ -233,6 +234,7 @@ const _sources = {
   'test': 'Guessed, and you said it is right',
   'chat': 'Learned from a chat',
   'habit': 'Noticed by itself',
+  'mistake': 'You said an answer was wrong',
 };
 
 String _topicOf(Fact f) => _topics.containsKey(f.topic) ? f.topic : 'other';

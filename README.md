@@ -22,6 +22,10 @@ control of your Windows computer, a Windows app, a web page and a Telegram bot.
 | File | What it does |
 |---|---|
 | `nines/llm.py` | Talks to Gemini, Groq, Cerebras, OpenRouter, Ollama. If one fails or hits its free limit, it moves on to the next. |
+| `nines/claude_code.py` | Asks Claude for harder work, through Claude Code signed in with your own plan. |
+| `nines/think.py` | Decides which messages are hard, doubt an answer, or hold several orders. |
+| `nines/calculate.py` | The calculator for sums, dates and counts. It can't reach files, programs or the internet. |
+| `nines/exam.py` | The same test questions every time, to see if 9S got smarter. |
 | `nines/agent.py` | The thinking loop: builds context, asks the AI, runs tools, answers. Commands like `/fast`. |
 | `nines/memory.py` | Long-term memory in `data/9s.db`. Arabic search ignores diacritics. |
 | `nines/tools.py` | Tools 9S can use: `web_search`, `read_webpage`, `remember`, `forget`, `search_memory`, `get_datetime`, reminders and documents. |
@@ -124,7 +128,9 @@ What you sent while 9S was off isn't carried out late: if it is more than ten mi
 
 ## 5. Your documents
 
-9S can search and read PDF, Word (`.docx`), PowerPoint (`.pptx`), `.txt` and `.md` files. Either:
+9S can search and read PDF, Word (`.docx`), PowerPoint (`.pptx`), `.txt` and `.md` files. The easiest way: tell it which folder,
+such as *"read my Control lectures folder"* or *"وصل فولدر المحاضرات"*. *"Disconnect the Control folder"* makes it forget what it
+read; your files stay. It refuses a whole drive, and folders with more than 3,000 files to read. You can also:
 
 - copy files into the `documents` folder of this project, or
 - list your own folders in `.env`, separated by `;`:
@@ -220,12 +226,34 @@ Without internet at that time, it waits and comes when you are online again, up 
 9S notices within a few seconds and says so. Your routines, simple orders such as "open Word" or "volume 40", and reminders that
 are already set still work when you type or press them. Understanding your voice and answering questions need the internet.
 
+## Claude for harder work (optional)
+
+If you have a paid Claude plan (Pro is enough), 9S can use Claude for the harder things. It starts Claude Code on this computer,
+signed in with your own account, and never sees the sign-in. This is for your own 9S only: if you give 9S to other people, they
+need their own sign-in or an API key.
+
+1. Install Claude Code in PowerShell: `irm https://claude.ai/install.ps1 | iex`
+2. Sign in with the account that has your plan: `claude auth login`
+3. Put `CLAUDE_CODE=1` in `.env`.
+4. Check it: `.venv\Scripts\python.exe -m nines --check-claude`. This sends Claude one small question.
+5. Quit 9S from the tray icon and open it again.
+
+- **What goes to Claude:** background work such as reports, messages that start with `/smart`, typed questions that need thought
+  ("explain", "compare", "اشرح", "قارن", or a long message), and anything where you say "ask Claude" or "think carefully"
+  ("اسأل كلود", "فكر كويس"), also by voice. Everything else stays with the free services, and so does the voice itself.
+- **Your limits:** they are shared with your own work in Claude. 9S stops at Claude's first warning until the limit starts again,
+  and after 50 requests a day (`CLAUDE_DAILY`). One report can take about ten. The free services take over meanwhile.
+- **Cost:** 9S never uses an API key for this. If you turned on extra paid usage in your Claude account, Claude could charge for
+  what goes over the limit, so leave that off to be sure.
+- **Safety:** Claude Code's own tools are off. Claude can only ask for 9S's tools, with the same questions before critical actions.
+- **Privacy:** these messages, what 9S remembers that fits them, and what its tools find for them go to Anthropic.
+
 ## Commands (web, Telegram, terminal)
 
 | Command | |
 |---|---|
 | `/fast <message>` | Quick answer from the fastest model |
-| `/smart <message>` | Careful answer from the smartest model |
+| `/smart <message>` | Careful answer from the smartest model (Claude, if you turned it on) |
 | `/facts` | What 9S remembers about you |
 | `/briefing` | Your day: events, reminders, new emails |
 | `/reminders` | What 9S will remind you about |
@@ -249,6 +277,20 @@ Ask it to forget a wrong fact and it deletes it after you confirm.
 ```
 
 The app's tests: `cd app`, then `flutter test`.
+
+**How smart is it now?** `.venv\Scripts\python.exe -m nines --exam` asks the real AI the same 18 questions every time and compares the
+score with last time. It takes a few minutes and uses some of the day's free limits. Your own chats and memory stay out of it.
+
+## Harder questions
+
+- **Thinking first:** for sums, dates and typed questions that need thought ("explain", "compare", "solve", "اشرح", "احسب"), the AI is
+  told to think before it answers. That takes some seconds longer. Quick orders stay quick, and `/fast` always skips it.
+- **A calculator:** sums, percentages, dates and counts are worked out by code. If the AI does one in its head, 9S sends it back.
+- **A second look:** when you type a hard question, an AI checks the answer before you see it, usually a different one. It is skipped
+  for texts it writes for you, and when you have waited long already.
+- **Several orders at once:** "open Word, set the volume to 20 and remind me at 5" is checked for parts that were forgotten.
+- **"That's wrong":** 9S looks at its answer again. If it really was wrong, it saves a short lesson for next time and tells you. If it was
+  right, it says so. You find the lessons on the **Memory** page and can delete them; `LEARN_FROM_CHATS=0` turns this off too.
 
 ## Helping 9S know you
 

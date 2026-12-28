@@ -27,6 +27,7 @@ Tools:
   What you remember is old. Always search first for the weather, news, prices, sports results, and who or what is
   the latest, last, current or newest, even if you think you know.
 - Use read_webpage to read a page in detail.
+- Never work out a sum, a percentage, a date or a count in your head, not even an easy-looking one: call calculate, then say the result.
 {studied}- When the owner tells you something lasting about themselves (a preference, a person, a goal, a habit,
   a deadline), save it by calling the remember tool in the same turn, before you answer. Don't save trivia or
   one-off chat. Only the tool saves anything: never say you saved or will remember something unless
@@ -50,7 +51,7 @@ The owner's latest message is in: {language}
 How the owner wants you to behave (fact id: rule):
 {rules}
 
-What you know about the owner (fact id: fact). Use it where it helps, without reciting it:
+{lessons}What you know about the owner (fact id: fact). Use it where it helps, without reciting it:
 {facts}
 """
 
@@ -94,8 +95,11 @@ ROUTINES = """- Routines ("when I say study mode, ...", "every day at 8 tell me 
 WORK = "- Work that needs many steps, such as research and comparing: start_job does it in the background."
 DOCUMENTS = """- The owner's own files are in search_documents{names}. Use them when the
   owner asks about their courses, lectures, assignments, work or notes, and name the file and page
-  you used. If the files don't have the answer, say so before answering from general knowledge.
+  you used. If the files don't have the answer, say so before answering from general knowledge.{connect}
 """
+CONNECT = """
+  When they ask you to read, use or learn from a folder of theirs, such as their lectures, call connect_folder. If they only say
+  "my lectures", look for the folder with find_files first."""
 MORE = """- You can do more than the tools you see now: more_tools gives you the tools for {names}.
   Never say you can't do something before you called it.
 """
@@ -128,8 +132,11 @@ def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", messa
                         screen: bool = False, studied: list[str] | None = None, running: str = "",
                         change_events: bool = False, groups: set[str] = ALL, have: set[str] = ALL) -> str:
     """|groups|: which tools go with this message, so only the rules for those are in. |have|: all that work here."""
-    def listed(rules: bool) -> str:
-        return "\n".join(f"#{f['id']}: {f['text']}" for f in facts if (f.get("topic") == "rule") == rules) or "(nothing saved yet)"
+    def listed(topic: str = "") -> str:
+        return "\n".join(f"#{f['id']}: {f['text']}" for f in facts
+                         if (f.get("topic") == topic if topic else f.get("topic") not in ("rule", "lesson"))) or "(nothing saved yet)"
+    lessons = f"What you learned from your own mistakes (fact id: lesson). Don't make them again:\n{listed('lesson')}\n\n" \
+        if any(f.get("topic") == "lesson" for f in facts) else ""
     owner = f", {owner_name}" if owner_name else ""
     known = ("" if not studied else "- You studied these topics on the internet: " + "; ".join(studied) + ".\n  When a question is "
              "about one of them, call search_knowledge first and answer from it. Use web_search only for what it doesn't have.\n")
@@ -142,5 +149,6 @@ def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", messa
                           events="" if "calendar" not in groups else EVENTS if change_events else EVENTS_LINK,
                           routines=ROUTINES if "routines" in groups else "",
                           work=f"{WORK if 'work' in groups else '- What goes on already:'}{running}\n" if "work" in groups or running else "",
-                          documents=DOCUMENTS.format(names=", read_document and list_documents" if "files" in groups else ""), more=MORE.format(names=", ".join(rest)) if rest else "",
-                          language=detect_language(message), facts=listed(False), rules=listed(True))
+                          documents=DOCUMENTS.format(names=", read_document and list_documents" if "files" in groups else "",
+                                                     connect=CONNECT if "files" in groups and computer else ""), more=MORE.format(names=", ".join(rest)) if rest else "",
+                          language=detect_language(message), facts=listed(), rules=listed("rule"), lessons=lessons)

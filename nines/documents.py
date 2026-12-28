@@ -24,6 +24,7 @@ from .readers import SUPPORTED, read_file, split_text
 log = logging.getLogger("nines.documents")
 
 MAX_FILE_MB = 60
+MAX_FILES = 3000  # in a folder that is connected by asking for it
 MAX_READ_CHARS = 8000
 MIN_SIMILARITY = 0.25
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -101,6 +102,7 @@ class Documents:
         self._lock = threading.RLock()
         self._indexing = threading.Lock()
         self._stop = threading.Event()
+        self._again = False
         self._changes = 0
         self._cache: tuple | None = None
         with self._lock:
@@ -111,33 +113,55 @@ class Documents:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
+    def count_in(self, folder: Path, most: int = MAX_FILES + 1) -> int:
+        """How many files there are to read, looking no further than |most|."""
+        return sum(1 for _ in zip(range(most), self._files_in(folder)))
+
+    def connect(self, folder: Path) -> bool:
+        """Read this folder too from now on. False if it already is."""
+        folder = Path(folder).resolve()
+        if any(folder == f or folder.is_relative_to(f) for f in self.folders):
+            return False
+        self.folders = [f for f in self.folders if not f.is_relative_to(folder)] + [folder]
+        return True
+
+    def disconnect(self, folder: Path) -> None:
+        """The next index() forgets its files."""
+        self.folders = [f for f in self.folders if f != Path(folder).resolve()]
+
     # ---- building the index ----
     def _find_files(self) -> dict[str, tuple[str, float, int]]:
-        found = {}
-        for folder in self.folders:
-            for base, dirs, names in os.walk(folder):
-                dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIRS]
-                for name in names:
-                    path = Path(base) / name
-                    if (path.suffix.lower() not in SUPPORTED or name.startswith(("~$", "."))
-                            or SENSITIVE.search(str(path.relative_to(folder)))):
-                        continue
-                    try:
-                        info = path.stat()
-                    except OSError:
-                        continue
-                    if getattr(info, "st_file_attributes", 0) & _ONLINE_ONLY:
-                        continue
-                    label = (Path(folder.name) / path.relative_to(folder)).as_posix()
-                    found[str(path)] = (label, info.st_mtime, info.st_size)
-        return found
+        return {path: about for folder in self.folders for path, about in self._files_in(folder)}
+
+    @staticmethod
+    def _files_in(folder: Path):
+        for base, dirs, names in os.walk(folder):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIRS]
+            for name in names:
+                path = Path(base) / name
+                if (path.suffix.lower() not in SUPPORTED or name.startswith(("~$", "."))
+                        or SENSITIVE.search(str(path.relative_to(folder)))):
+                    continue
+                try:
+                    info = path.stat()
+                except OSError:
+                    continue
+                if getattr(info, "st_file_attributes", 0) & _ONLINE_ONLY:
+                    continue
+                label = (Path(folder.name) / path.relative_to(folder)).as_posix()
+                yield str(path), (label, info.st_mtime, info.st_size)
 
     def index(self) -> str:
         """Reads new and changed files and forgets deleted ones."""
         if not self._indexing.acquire(blocking=False):
+            self._again = True  # the folders may have changed since it started
             return "Already indexing."
         try:
-            return self._index()
+            done = self._index()
+            while self._again and not self._stop.is_set():
+                self._again = False
+                done = self._index()
+            return done
         finally:
             self._indexing.release()
 

@@ -194,10 +194,16 @@ class Memory:
     def facts_for(self, message: str, newest: int = 40) -> list[dict]:
         """The facts worth sending with this message: the rules, the newest, and what the message is about."""
         everything = self.facts(5000)
+        lessons = [f for f in everything if f["topic"] == "lesson"]
+        if len(lessons) > 8:  # only those that fit, and the newest
+            ids = {f["id"] for f in lessons}
+            fits = {*[f["id"] for f in self.search_facts(message, 60) if f["id"] in ids][:6], *(f["id"] for f in lessons[-4:])}
+            everything = [f for f in everything if f["topic"] != "lesson" or f["id"] in fits]
         if len(everything) <= newest + 20:
             return everything
         about = {f["id"] for f in self.search_facts(message, 20)}
         rules = [f["id"] for f in everything if f["topic"] == "rule"][-20:]
+        rules += [f["id"] for f in everything if f["topic"] == "lesson"]
         keep = about | set(rules) | {f["id"] for f in everything[-newest:]}
         return [f for f in everything if f["id"] in keep]
 

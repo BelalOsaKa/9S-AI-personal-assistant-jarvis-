@@ -227,7 +227,8 @@ class Jobs:
                     break
                 await asyncio.sleep(0.5)
             try:
-                reply = await router.chat(messages, None if last else schemas, "fast" if job["routine"] else "smart")
+                reply = await router.chat(messages, None if last else schemas, "fast" if job["routine"] else "hard",
+                                          think=not job["routine"])
             except LLMError as exc:
                 if getattr(exc, "offline", False):  # nobody's fault, so it isn't counted
                     self.step = "Waiting for the internet"

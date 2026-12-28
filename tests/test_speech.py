@@ -131,12 +131,12 @@ def test_speech_endpoint(tmp_path):
 
 
 @pytest.mark.parametrize("text, spoken, mode", [
-    ("hello", True, "fast"), ("hello", False, "smart"), ("/smart hello", True, "smart"), ("/fast hello", False, "fast")])
+    ("hello", True, "fast"), ("hello", False, "smart"), ("/smart hello", True, "hard"), ("/fast hello", False, "fast")])
 def test_talking_uses_the_quick_models(tmp_path, text, spoken, mode):
     agent = make_agent(tmp_path, None)
     used = []
 
-    async def chat(messages, tools=None, mode="smart", spoken=False, hurry=0.0):
+    async def chat(messages, tools=None, mode="smart", spoken=False, hurry=0.0, think=False):
         used.append(mode)
         return Reply("hi", [], "test", "test")
 

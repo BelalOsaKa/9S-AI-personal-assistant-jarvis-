@@ -158,6 +158,9 @@ _ORDERED = {tool: re.compile(words) for tool, words in {
     "add_calendar_event": r"\b(?:add|put|schedule|create|book|save|set|make|note)\b|(?<!\w)(?:و|ف)?ت?(?:ضيف|حط|سجل|اعمل|عمل|احجز|احفظ)(?:لي|ه|ها|هم)?(?!\w)",
     "study_topic": r"\b(?:study|learn|read about)\b|(?<!\w)(?:و|ف)?ت?(?:ذاكر|ادرس|درس|اتعلم|تعلم)(?!\w)",
     "open_app": _OPENING, "run_routine": _OPENING,
+    "connect_folder": r"\b(?:connect|add|use|read|learn|study|index|include|link|folder|lectures?|files|notes)\b"
+                      r"|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:وصل|ضيف|اقرا|قرا|ذاكر|ادرس|استخدم|اربط|ربط)(?:لي|ه|ها|هم)?(?!\w)|فولدر|محاضر|ملفات",
+    "disconnect_folder": _CANCEL + r"|\b(?:disconnect|stop|forget|unlink)\b|(?<!\w)(?:افصل|فصل|بطل|انسي|وقف)(?!\w)",
 }.items()}
 # "Don't delete it", "should I delete it?", "how do I delete it?" are no orders.
 _NO_ORDER = re.compile(r"\b(?:don t|dont|do not|never|without|instead of|(?:should|shall|did|do|can|could|if|when|why|how) (?:i|we|you ever)|how to) (?:\w+ ){0,2}?\w+"

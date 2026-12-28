@@ -516,12 +516,8 @@ class Computer:
                 found[path] = (max(hits), info.st_mtime, is_folder)
         return found
 
-    def list_folder(self, path: str = "") -> str:
-        """What is directly in a folder, or which drives there are."""
-        if not str(path or "").strip():
-            lines = [f"{d}  {shutil.disk_usage(d).free / 1e9:.0f} GB free of {shutil.disk_usage(d).total / 1e9:.0f} GB"
-                     for d in self.drives]
-            return "\n".join([*lines, "The owner's folders: " + ", ".join(self.folders)])
+    def one_folder(self, path: str) -> Path:
+        """The one folder meant by a path or by a name."""
         try:
             full = self.resolve(path, change=False)
         except ComputerError:
@@ -532,6 +528,25 @@ class Computer:
             full = places[0]
         if not full.is_dir():
             raise ComputerError(f"{self.short(full)} is not a folder.")
+        return full
+
+    def study_folder(self, path: str) -> Path:
+        """A folder whose files 9S may read and keep an index of: one of the owner's own, and not half of the computer."""
+        full = self.one_folder(path)
+        parts = [p.lower() for p in full.parts[1:]]
+        if not parts or full == self.home or full in self.home.parents:
+            raise ComputerError("that is too much to read. Choose the folder with the lectures or notes in it.")
+        if parts[0] in SYSTEM or full.is_relative_to(self.home / "AppData") or any(p.startswith(".") for p in parts) or self._is_project(full):
+            raise ComputerError("programs keep their own files there. Choose a folder with the owner's documents.")
+        return full
+
+    def list_folder(self, path: str = "") -> str:
+        """What is directly in a folder, or which drives there are."""
+        if not str(path or "").strip():
+            lines = [f"{d}  {shutil.disk_usage(d).free / 1e9:.0f} GB free of {shutil.disk_usage(d).total / 1e9:.0f} GB"
+                     for d in self.drives]
+            return "\n".join([*lines, "The owner's folders: " + ", ".join(self.folders)])
+        full = self.one_folder(path)
         entries = []
         try:
             for entry in os.scandir(full):

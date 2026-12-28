@@ -24,6 +24,12 @@ if __name__ == "__main__":
     if "--check-google" in sys.argv:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         from .check import main
+    elif "--exam" in sys.argv:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        from .exam import main
+    elif "--check-claude" in sys.argv:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        from .check import claude_main as main
     else:
         from .web import main
 

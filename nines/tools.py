@@ -13,6 +13,7 @@ import socket
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Awaitable, Callable
 from urllib.parse import urlparse
 from xml.etree import ElementTree
@@ -23,8 +24,9 @@ from bs4 import BeautifulSoup
 
 from .computer import KINDS, MEDIA_KEYS, Computer, ComputerError
 from .alerts import Alerts
+from .calculate import CalcError, calculate
 from .choose import BASIC, GROUPS, missing_words
-from .documents import Documents
+from .documents import MAX_FILES, Documents
 from .events import REPEATS, OwnCalendar, Unsure
 from .jobs import Jobs
 from .routines import DAYS, KINDS as STEP_KINDS, Routines
@@ -130,6 +132,10 @@ class Toolbox:
         self.alerts = Alerts(memory, self)
         self.turn = Turn()
         self.looked = -1e9  # when the screen was last seen
+        self.on_folders: Callable[[], None] = lambda: None  # read the connected folders now
+        if documents:
+            for folder in self._connected():
+                documents.connect(Path(folder))
         self.doing = ""  # the tool in use for the current answer, shown by the avatar
         self.step = ""  # the same in words, while working in a window
         self._tools: dict[str, Tool] = {}
@@ -298,6 +304,11 @@ class Toolbox:
             "search_memory", "Search past conversations and saved facts.",
             {"query": {"type": "string"}}, ["query"]), self.search_memory)
         self.register(_schema(
+            "calculate", "Work out sums, percentages, dates and counts exactly. Use it every time instead of doing it in your head, also "
+            "for easy-looking ones. Write short Python: math, dates (date, datetime, timedelta, date.today()), lists, loops, is_prime, "
+            "comb, mean. The last line is the result.",
+            {"code": {"type": "string", "description": "e.g. (date(2027,1,20)-date.today()).days or round(1250*1.14, 2)"}}, ["code"]), self.calculate)
+        self.register(_schema(
             "get_datetime", "Get the current date and time in the user's time zone.",
             {}, []), self.get_datetime)
         self.register(_schema(
@@ -394,6 +405,15 @@ class Toolbox:
             ["name"]), self.read_document, outside=True)
         self.register(_schema(
             "list_documents", "List the names of the owner's documents.", {}, []), self.list_documents)
+        if self.computer:
+            self.register(_schema(
+                "connect_folder", "Connect a folder of the owner, such as their lectures: its files are read and search_documents finds "
+                "what is in them from then on. Only when they ask for it.",
+                {"folder": {"type": "string", "description": "Its path, or only its name"}}, ["folder"]), self.connect_folder,
+                confirm=self._confirm_connect, confirm_always=False)
+            self.register(_schema(
+                "disconnect_folder", "Stop reading a connected folder and forget what was read. The files stay.",
+                {"folder": {"type": "string"}}, ["folder"]), self.disconnect_folder)
 
     async def web_search(self, query: str, max_results: int = 5) -> str:
         n = max(1, min(int(max_results or 5), 10))
@@ -1216,9 +1236,58 @@ class Toolbox:
     async def list_documents(self) -> str:
         names, total = self.documents.names(), self.documents.count()
         if not names:
-            return "No documents yet."
+            return "No documents yet." + (" The owner can say which folder their lectures are in: connect_folder." if self.computer else "")
         more = f"\n(and {total - len(names)} more)" if total > len(names) else ""
         return "\n".join(names) + more
+
+    async def calculate(self, code: str = "", expression: str = "") -> str:
+        try:
+            return await asyncio.to_thread(calculate, code or expression, datetime.now(self.tz))
+        except CalcError as exc:
+            return f"Error: {exc}."
+
+    # ---- the owner's folders ----
+    def _connected(self) -> list[str]:
+        try:
+            return [str(f) for f in json.loads(self.memory.get("folders") or "[]")]
+        except (ValueError, TypeError):
+            return []
+
+    def _confirm_connect(self, folder: str) -> str:
+        words = self.computer.short(self.computer.study_folder(folder))
+        return f"توصيل فولدر عشان أقرا اللي فيه: {words}" if self.turn.arabic else f"Connect a folder and read what is in it: {words}"
+
+    async def connect_folder(self, folder: str) -> str:
+        full = await asyncio.to_thread(self.computer.study_folder, folder)
+        words = self.computer.short(full)
+        count = await asyncio.to_thread(self.documents.count_in, full)
+        if not count:
+            return f"Error: there is nothing to read in {words}: no PDF, Word, PowerPoint or text files."
+        if count > MAX_FILES:
+            return f"Error: {words} has more than {MAX_FILES} files to read. Choose a smaller folder in it."
+        if not self.documents.connect(full):
+            return f"{words} is connected already."
+        self.memory.set("folders", json.dumps([f for f in self._connected() if not Path(f).is_relative_to(full)] + [str(full)]))
+        self.on_folders()
+        self.turn.receipts.append(f"📚 اتوصل: {words} · {count} ملف بيتقروا دلوقتي" if self.turn.arabic else
+                                  f"📚 Connected: {words} · reading {count} file{'' if count == 1 else 's'} now")
+        return (f"Connected {words}. {count} files are being read now, in the background. That can take some minutes, then search_documents "
+                "finds what is in them.")
+
+    async def disconnect_folder(self, folder: str) -> str:
+        mine = [Path(f) for f in self._connected()]
+        wanted = str(folder).strip().strip('"').rstrip("\\/").lower()
+        hits = [f for f in mine if wanted in (str(f).lower(), self.computer.short(f).lower())] or \
+            [f for f in mine if wanted and Path(wanted).name in f.name.lower()]
+        if len(hits) != 1:
+            return "Error: " + ("several fit, ask which one: " if hits else "that folder isn't connected. Connected: ") + \
+                (", ".join(self.computer.short(f) for f in hits or mine) or "none") + "."
+        self.memory.set("folders", json.dumps([str(f) for f in mine if f != hits[0]]))
+        self.documents.disconnect(hits[0])
+        self.on_folders()
+        words = self.computer.short(hits[0])
+        self.turn.receipts.append(f"📚 اتفصل: {words}" if self.turn.arabic else f"📚 Disconnected: {words}")
+        return f"Disconnected {words}. The files are still there."
 
     async def get_datetime(self) -> str:
         return datetime.now(self.tz).strftime("%A %Y-%m-%d %H:%M (%Z)")

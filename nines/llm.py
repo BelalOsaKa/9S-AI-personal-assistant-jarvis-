@@ -24,7 +24,10 @@ OFFLINE_SECONDS = 20  # after that, the natural voice is tried again
 SLOW_SECONDS = 20  # give up on a stuck model after this long, if another one can answer
 SLOW_SPOKEN_SECONDS = 7  # the same when someone is waiting to hear the answer
 SLOW_PICTURE_SECONDS = 15  # pictures take longer to understand
-CAN_SEE = {"gemini", "openrouter"}  # providers whose models understand pictures
+SLOW_THINKING_SECONDS = 35  # and so does thinking first
+SLOW_THINKING_SPOKEN_SECONDS = 14
+THINKS = {"gemini"}  # providers whose quick models only think first when they are asked to; the others always do
+CAN_SEE = {"gemini", "openrouter", "claude"}  # providers whose models understand pictures
 REST_SECONDS = 600  # how long to skip a model that is overloaded or gone
 SLOW_REST_SECONDS = 60  # when another model was quicker; three times longer every time it happens again
 
@@ -56,8 +59,8 @@ class AllFailed(LLMError):
 
     def __init__(self, errors: list[LLMError]):
         super().__init__("All AI providers failed: " + " | ".join(map(str, errors)))
-        # The owner's own computer (Ollama) says nothing about the internet.
-        away = [e for e in errors if not str(e).startswith("ollama")]
+        # The owner's own computer (Ollama, Claude Code) says nothing about the internet.
+        away = [e for e in errors if not str(e).startswith(("ollama", "claude"))]
         self.offline = bool(away) and all(isinstance(e, NoConnection) for e in away)
         self.blocked = any(isinstance(e, Blocked) for e in errors)
         self.reason = "\n".join("- " + ": ".join(str(e).split(": ")[:2]) for e in errors)
@@ -105,6 +108,8 @@ def _adapt(messages: list[dict], gemini: bool) -> list[dict]:
 class Provider:
     """One model at one provider."""
 
+    patient = False  # True: no other model is asked while this one thinks
+
     def __init__(self, settings: ProviderSettings, model: str):
         self.name = settings.name
         self.base_url = settings.base_url
@@ -113,19 +118,22 @@ class Provider:
         self.enabled = settings.enabled
         self.cooldown_until = 0.0
         self.slow = 0  # how often in a row another model had to help out
+        self.can_think = settings.name in THINKS
 
     @property
     def ready(self) -> bool:
         return self.enabled and time.monotonic() >= self.cooldown_until
 
     async def chat(self, client: httpx.AsyncClient, messages: list[dict],
-                   tools: list[dict] | None, timeout: float) -> Reply:
+                   tools: list[dict] | None, timeout: float, think: bool = False) -> Reply:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         payload: dict = {"model": self.model, "messages": _adapt(messages, self.name == "gemini")}
         if tools:
             payload["tools"] = tools
+        if think and self.can_think:
+            payload["reasoning_effort"] = "high"
         label = f"{self.name} ({self.model})"
         try:
             # wait_for limits the whole request; httpx alone only limits each pause in it.
@@ -145,6 +153,9 @@ class Provider:
             if "PerDay" in resp.text:  # Gemini says "try again in 20 seconds" even when the whole day is used up
                 seconds = max(seconds, REST_SECONDS)
             raise Unavailable(f"{label}: free limit reached", seconds)
+        if resp.status_code == 400 and "reasoning_effort" in payload and re.search(r"reasoning|thinking", resp.text, re.I):
+            self.can_think = False  # this model doesn't know that setting
+            return await self.chat(client, messages, tools, timeout)
         if resp.status_code >= 400:
             error = f"{label}: HTTP {resp.status_code}: {' '.join(resp.text.split())[:300]}"
             if resp.status_code == 404 or resp.status_code >= 500:
@@ -178,10 +189,14 @@ class Router:
 
     def __init__(self, providers: dict[str, ProviderSettings], smart_order: list[str],
                  fast_order: list[str], client: httpx.AsyncClient | None = None):
+        from .claude_code import ClaudeCode
+
         self.providers = {
-            name: [Provider(s, m.strip()) for m in s.model.split(",") if m.strip()]
+            name: [(ClaudeCode if name == "claude" else Provider)(s, m.strip()) for m in s.model.split(",") if m.strip()]
             for name, s in providers.items()}
-        self.orders = {"smart": smart_order, "fast": fast_order}
+        # Claude shares its limits with the owner's own work, so only the "hard" questions go there.
+        smart_order, fast_order = ([n for n in order if n != "claude"] for order in (smart_order, fast_order))
+        self.orders = {"smart": smart_order, "fast": fast_order, "hard": ["claude", *smart_order]}
         self.client = client or httpx.AsyncClient()
         self.redactor = Redactor()
         self._offline_until = 0.0
@@ -195,11 +210,13 @@ class Router:
         return [n for n, models in self.providers.items() if any(p.enabled for p in models)]
 
     async def chat(self, messages: list[dict], tools: list[dict] | None = None,
-                   mode: str = "smart", spoken: bool = False, hurry: float = 0.0) -> Reply:
+                   mode: str = "smart", spoken: bool = False, hurry: float = 0.0, think: bool = False) -> Reply:
         """|hurry|: someone is waiting. If a model hasn't answered after so many seconds, the next one is asked
-        too, and the first answer counts. 0 = one after the other, which saves the free limits."""
+        too, and the first answer counts. 0 = one after the other, which saves the free limits.
+        |think|: a hard question, so the quick models think before they answer."""
         models = [p for name in self.orders.get(mode, self.orders["smart"])
-                  for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1] if p.enabled]
+                  for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1]
+                  if p.enabled and (p.ready or name != "claude")]  # what is left of the limit is the owner's, even if all others fail
         if not models:
             raise LLMError("No AI provider is set up. Add at least one API key to the .env file.")
         picture = any(isinstance(m.get("content"), list) for m in messages)
@@ -212,7 +229,11 @@ class Router:
                     else m for m in messages]
         # Resting models come last: trying them is better than not answering.
         models = sorted(models, key=lambda p: not p.ready)
-        slow = SLOW_SECONDS if not spoken else SLOW_PICTURE_SECONDS if picture else SLOW_SPOKEN_SECONDS
+        if think:
+            slow = SLOW_THINKING_SPOKEN_SECONDS if spoken else SLOW_THINKING_SECONDS
+        else:
+            slow = SLOW_SECONDS if not spoken else SLOW_PICTURE_SECONDS if picture else SLOW_SPOKEN_SECONDS
+        empty: Reply | None = None
         errors: list[LLMError] = []
         unreachable: set[str] = set()
         waiting = list(models)
@@ -226,8 +247,9 @@ class Router:
                 provider = waiting.pop(0)
                 if provider.base_url in unreachable:
                     continue
-                timeout = 180.0 if provider.name == "ollama" else slow if waiting else 90.0
-                task = asyncio.create_task(provider.chat(self.client, messages, tools, timeout))
+                timeout = 180.0 if provider.name == "ollama" else 90.0 if provider.patient or not waiting else slow
+                more = {"think": True} if think and provider.name in THINKS else {}
+                task = asyncio.create_task(provider.chat(self.client, messages, tools, timeout, **more))
                 running[task] = provider, time.monotonic()
                 return True
             return False
@@ -236,7 +258,8 @@ class Router:
             ask_next()
             while running:
                 helped = len(running) > 1
-                done, _ = await asyncio.wait(running, timeout=hurry if hurry and not helped else None,
+                alone = helped or any(p.patient for p, _ in running.values())
+                done, _ = await asyncio.wait(running, timeout=hurry if hurry and not alone else None,
                                              return_when=asyncio.FIRST_COMPLETED)
                 if not done:
                     if not ask_next(ready=True):  # nobody to help, so wait for this one
@@ -260,6 +283,10 @@ class Router:
                             f"{provider.name} ({provider.model}): no connection: {type(exc).__name__} {exc}"))
                     else:
                         self._offline_until, provider.slow = 0.0, 0
+                        if not reply.content and not reply.tool_calls:  # it happens; another one usually has an answer
+                            empty = empty or reply
+                            log.warning("%s (%s) gave an empty answer, trying next", provider.name, provider.model)
+                            continue
                         for late, asked in running.values():
                             if asked <= started:  # this one was helped out, so the next step doesn't wait for it again
                                 late.cooldown_until = time.monotonic() + min(SLOW_REST_SECONDS * 3 ** late.slow, REST_SECONDS)
@@ -271,6 +298,8 @@ class Router:
         finally:
             for task in running:
                 task.cancel()
+        if empty:
+            return empty
         failed = AllFailed(errors)
         if failed.offline:
             self._offline_until = time.monotonic() + OFFLINE_SECONDS

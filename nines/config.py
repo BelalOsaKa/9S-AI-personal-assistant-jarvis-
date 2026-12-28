@@ -54,6 +54,7 @@ class Settings:
     computer_control: bool = False
     all_drives: bool = True
     learn_from_chats: bool = True
+    claude_daily: int = 50  # requests a day to Claude at most; the plan's limits are shared with the owner's own work
     backup_folder: Path | None = None  # a copy of the memory every day; None is off
     backup_second: Path | None = None  # one more, on a USB stick for example
 
@@ -67,7 +68,7 @@ def load_settings() -> Settings:
     providers = {
         "gemini": provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
                            "GEMINI_API_KEY", "GEMINI_MODEL",
-                           "gemini-flash-latest,gemini-flash-lite-latest,gemini-3.1-flash-lite"),
+                           "gemini-3-flash-preview,gemini-flash-latest,gemini-3.1-flash-lite,gemini-flash-lite-latest"),
         "groq": provider("groq", "https://api.groq.com/openai/v1",
                          "GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-120b"),
         "cerebras": provider("cerebras", "https://api.cerebras.ai/v1",
@@ -76,6 +77,9 @@ def load_settings() -> Settings:
                                "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "openrouter/free"),
         "ollama": provider("ollama", _env("OLLAMA_URL", "http://localhost:11434/v1"),
                            None, "OLLAMA_MODEL", "qwen3:4b"),
+        # Claude Code on this computer, signed in by the owner. There is no key: 9S never sees the sign-in.
+        "claude": ProviderSettings("claude", "claude-code", "", _env("CLAUDE_MODEL", "sonnet"),
+                                   _env("CLAUDE_CODE", "0").lower() in ("1", "true", "yes")),
     }
     mode = _env("DEFAULT_MODE", "smart").lower()
     return Settings(
@@ -95,6 +99,7 @@ def load_settings() -> Settings:
         docs_dirs=[ROOT / "documents",
                    *(Path(d.strip().strip('"')) for d in _env("DOCS_DIRS").split(";") if d.strip())],
         calendar_urls=_env("GOOGLE_CALENDAR_ICS").replace(";", " ").split(),
+        claude_daily=int(_env("CLAUDE_DAILY", "50") or 50),
         tavily_key=_env("TAVILY_API_KEY"),
         gmail_address=_env("GMAIL_ADDRESS"),
         gmail_password=_env("GMAIL_APP_PASSWORD"),
