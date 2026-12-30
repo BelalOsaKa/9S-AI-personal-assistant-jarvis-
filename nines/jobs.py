@@ -183,7 +183,7 @@ class Jobs:
             else:
                 problem = "الذكاء الاصطناعي مش بيرد دلوقتي، أو حدّه المجاني خلص." if arabic else "The AI isn't answering, or its free limit is used up."
             self._set(job["id"], status="failed", result=problem, finished=time.time())
-            return f"⚠️ مقدرتش أخلص «{name}»: {problem}" if arabic else f"⚠️ I couldn't finish “{name}”: {problem}"
+            return f"⚠️ بعتذر لحضرتك، مقدرتش أخلص «{name}»: {problem}" if arabic else f"⚠️ I regret that I couldn't finish “{name}”: {problem}"
         if job["routine"] and re.sub(r"\W", "", result).upper() == _NOTHING:
             self._set(job["id"], status="done", result="", finished=time.time())
             return ""

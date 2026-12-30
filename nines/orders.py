@@ -77,8 +77,8 @@ _ASKED_NICELY = re.compile(
     r"^(?:(?:i|we) (?:want|need|d like|would like) (?:you )?to|would you(?: mind)?|could you|can you|let s|go ahead and|just|now|then|and|also|sir"
     r"|انا|عايزك|عاوزك|عايز|عاوز|محتاجك|محتاج|اريدك ان|اريد ان|ياريت|يا ريت|ينفع|تقدر|ممكن|بقولك|بص|طب|طيب|كده|دلوقتي|بعد كده|وبعدين|و|لو سمحت|من فضلك|معلش) ")
 _SAYS_DONE = re.compile(
-    r"\b(?:done|opened|added|sent|saved|created|moved|deleted|removed|changed|scheduled|copied|turned (?:on|off)|right away|on it|i (?:will|ll) do)\b"
-    r"|(?<!\w)(?:تم|حاضر|من عيني|خلصت|فتحت|ضفت|بعت|حفظت|عملت|نقلت|مسحت|غيرت|شغلت|قفلت|كتبت|اتعمل|اتبعت|اتحفظ|ه?(?:فتح|ضيف|بعت|عمل)لك)\w*")
+    r"\b(?:done|opened|added|sent|saved|created|moved|deleted|removed|changed|scheduled|copied|turned (?:on|off)|right away|at once|on it|i (?:will|ll|shall) (?:do|see to)|(?:is|are) (?:now )?(?:open|ready|in place|closed|muted|running|playing)|(?:been )?(?:taken care of|seen to|attended to)|consider it|as you wish|very good sir)\b"
+    r"|(?<!\w)(?:تم|حاضر|تحت امر|من عيني|خلصت|فتحت|ضفت|بعت|حفظت|عملت|نقلت|مسحت|غيرت|شغلت|قفلت|كتبت|اتعمل|اتبعت|اتحفظ|ه?(?:فتح|ضيف|بعت|عمل)لك)\w*")
 ACTIONS = {"open_app", "open_website", "set_volume", "control_media", "take_screenshot", "computer_power", "open_file",
            "create_folder", "move_file", "delete_file", "click", "type_text", "press_key", "scroll", "close_window",
            "use_window", "run_routine", "save_routine", "start_job", "write_document", "study_topic"}
@@ -197,16 +197,16 @@ def may_look(text: str) -> bool:
 def answer(tool: str, args: dict, result: str, arabic: bool) -> str:
     """What to say after a simple order."""
     if result.startswith("Error"):
-        return ("⚠️ معرفتش أعملها: " if arabic else "⚠️ That didn't work: ") + result.removeprefix("Error: ")
+        return ("⚠️ بعتذر لحضرتك، معرفتش أعملها: " if arabic else "⚠️ I'm afraid that didn't work, sir: ") + result.removeprefix("Error: ")
     if result.startswith("Prepared"):
-        return "ماشي، بس محتاج موافقتك الأول." if arabic else "Sure, but I need your OK first."
+        return "حاضر يا فندم، بس محتاج موافقة حضرتك الأول." if arabic else "Certainly, sir. I only need your approval first."
     if tool == "set_volume":
         level = re.search(r"\d+", result)
         if args.get("mute"):
-            return "كتمت الصوت." if arabic else "Muted."
-        return f"الصوت دلوقتي {level[0]}%." if arabic else f"The volume is now {level[0]}%."
+            return "كتمت الصوت يا فندم." if arabic else "The sound is muted, sir."
+        return f"الصوت دلوقتي {level[0]}% يا فندم." if arabic else f"The volume is now {level[0]}%, sir."
     if tool == "open_app":
-        return f"فتحت {args['name']}." if arabic else f"Opened {args['name']}."
+        return f"تفضل حضرتك، فتحت {args['name']}." if arabic else f"{args['name']} is open, sir."
     if tool == "take_screenshot":
-        return "أخدت صورة للشاشة، هتلاقيها في الصور." if arabic else "Screenshot saved in your Pictures."
-    return "حاضر." if arabic else "Done."
+        return "أخدت صورة للشاشة يا فندم، وحضرتك هتلاقيها في الصور." if arabic else "The screenshot is in your Pictures, sir."
+    return "تحت أمرك يا فندم." if arabic else "Very good, sir."

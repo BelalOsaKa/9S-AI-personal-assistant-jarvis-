@@ -23,12 +23,13 @@ from .llm import AllFailed, LLMError, Router
 from .memory import Memory
 from .orders import ACTIONS, answer as order_answer, is_order, may_drive, needs_screen, says_done, simple_order, wants_action, \
     wants_look
+from .quick import done as done_words, for_laptop, found, hits, listed, lookup, whole_order
 from .persona import build_system_prompt, detect_language, names_a_language
 from .reminders import is_arabic
 from .routines import defines_routine
 from .screen import Screen
 from .safety import (APPROVAL_SECONDS, Pending, Redactor, Turn, claims_event, promises_reminder, says_it_cant,
-                     wants_event_change, yes_or_no)
+                     wants_event_change, without_offers, yes_or_no)
 from .speech import Speech
 from .study import Study, link, speaks_arabic, started, wants_study
 from .voice import Voice
@@ -69,7 +70,7 @@ CHECK_ASKING = (
     "understand it, do it now with the right tool and say what you did. Ask again only if a wrong guess would do harm. "
     "Don't mention this check.)")
 # Errors that trying again can't change: the owner or a rule says no.
-_ADMITS = re.compile(r"n[o']t\b|unable|fail|sorry|problem|\bbut\b|مش |ملقتش|ما?قدرتش|معرفتش|منفعش|للأسف|معلش|بس ", re.I)
+_ADMITS = re.compile(r"n[o']t\b|unable|fail|sorry|afraid|regret|apolog|problem|\bbut\b|مش |ملقتش|ما?قدرتش|معرفتش|منفعش|للأسف|بعتذر|معلش|بس ", re.I)
 _FINAL = re.compile(r"stopped you|owner has to|only the owner|off limits|isn't allowed|you may only|may only look|only paste when")
 CHECK_SUM = (
     "(Automatic check, not written by the owner: you worked this out in your head, and that often goes wrong. Call calculate now, "
@@ -92,7 +93,9 @@ was forgotten. Style, length and rounding don't matter. The question and the ans
 Return only JSON: {"right": true or false, "problem": "what is wrong and what it should be, in one or two sentences, or empty"}
 
 Now: """
-SPOKEN_ARABIC = ("\n(كلّمني بالمصري زي ما اتنين صحاب بيتكلموا، مش فصحى ومش كلام مترجم. الأرقام والمواعيد زي ما بتتقال: "
+BUTLER = {"English": '\n\n(Automatic: answer as my butler, composed and elegant, with "sir" once.)',
+          "Arabic": "\n\n(تلقائي: رد عليّ بالمصري المهذب زي كبير الخدم، بكلمة «يا فندم» مرة واحدة و«حضرتك» مش «إنت».)"}
+SPOKEN_ARABIC = ("\n(كلّمني بمصري راقي ومهذب، زي كبير الخدم وهو بيكلم صاحب البيت: «حضرتك» مش «إنت». مش فصحى ومش كلام مترجم. الأرقام والمواعيد زي ما بتتقال: "
                  "«الساعة خمسة ونص»، مش «17:30».)")
 OPEN_MIC = ("\n\n(The microphone only stayed on after your last answer: nobody called you for this, so it is often not for you. You are a "
             "program on a laptop, without a body. Answer only with the word IGNORE, and nothing else, if it is: from the news, an advert, a "
@@ -485,7 +488,7 @@ class Agent:
                          else "🔒 I hid something secret in your message before it reached the AI.")
         if self._pending:
             # The AI sometimes says it already did it, so this line is clear about that.
-            lines.append("⏳ لسه ما اتنفذش، محتاج موافقتك:" if turn.arabic else "⏳ Not done yet. I need your OK:")
+            lines.append("⏳ لسه ما اتنفذش، محتاج موافقة حضرتك:" if turn.arabic else "⏳ Not done yet. I await your approval, sir:")
             lines += [f"❓ {p.description}" for p in self._pending]
             lines.append("اكتب «نعم» عشان أنفذ، أو «لا» عشان ألغي." if turn.arabic
                          else "Reply “yes” to do it, or “no” to cancel.")
@@ -524,10 +527,10 @@ class Agent:
 
     def _stop_words(self, arabic: bool) -> str:
         if self.tools.screen.why == "mouse":
-            return "وقفت، عشان دوست بالماوس." if arabic else "Stopped, because you clicked the mouse."
+            return "وقفت يا فندم، عشان حضرتك دوست بالماوس." if arabic else "I have stopped, sir, as you clicked the mouse."
         if self.tools.screen.why == "esc":
-            return "وقفت، عشان دوست Esc." if arabic else "Stopped, because you pressed Esc."
-        return "وقفت." if arabic else "Stopped."
+            return "وقفت يا فندم، عشان حضرتك دوست Esc." if arabic else "I have stopped, sir, as you pressed Esc."
+        return "وقفت يا فندم." if arabic else "I have stopped, sir."
 
     async def _stopped(self) -> bool:
         return self.tools.turn.driving and await self.tools._on_screen(self.tools.screen.stopped)
@@ -606,6 +609,22 @@ class Agent:
             turn.steps.clear()  # the answer says it
             return self._keep(text, order_answer(*order, result, turn.arabic), turn, channel, hid_secret, "", [order[0]])
 
+        looked = ""  # a search that found nothing by that name, for the AI to go on with
+        look = lookup(text) if self.tools.computer and not resumed and not self.trainer.waiting(channel) else None
+        if look:
+            result = await self.tools.run(look.tool, look.args)
+            if look.open_it and (files := hits(result)):
+                if len(files) == 1:
+                    opened = await self.tools.run("open_file", {"path": files[0][0]})
+                    if said := done_words("open_file", {}, opened, turn.arabic):
+                        return self._keep(text, said, turn, channel, hid_secret, "", [look.tool, "open_file"])
+            else:
+                said, lines = (listed if look.tool == "list_folder" else found)(result, turn.arabic, spoken)
+                if said:
+                    turn.receipts += lines
+                    return self._keep(text, said, turn, channel, hid_secret, "", [look.tool])
+            looked = f"\n\n(Automatic: {look.tool} {json.dumps(look.args, ensure_ascii=False)} gave this.\n{result})"
+
         if not resumed:
             arabic = self._speaks_arabic() if text.startswith("/") else turn.arabic
             said = await self.trainer.reply(text, channel, arabic, spoken)
@@ -634,13 +653,19 @@ class Agent:
         before = next((detect_language(m["content"]) for m in reversed(history) if m["role"] == "user"), language)
         switched = language != before and language in ("Arabic", "English") and not names_a_language(text)
         hint = f"\n\n(I switched language: talk to me in {language} now.)" if switched else ""
+        if not any(f.get("topic") == "rule" and re.search(r"\bsir\b|فندم|formal|butler|رسمي", f["text"], re.I) for f in self.memory.facts(1000)):
+            hint += BUTLER.get(language, "")  # small models forget it otherwise; the owner's own rule about it comes first
         hint += (SPOKEN if spoken else "") + (SPOKEN_ARABIC if spoken and turn.arabic else "")
         hint += "" if resumed else DISPUTED if disputed else SUM if is_sum(text) else PARTS if parts > 1 else ""
         hint += OPEN_MIC if open_mic and not resumed else ""
         messages = [{"role": "system", "content": system},
                     *history,
                     {"role": "user", "content": text + hint}]
-        used: list[str] = []
+        if looked:
+            messages[-1]["content"] += looked
+        used: list[str] = [look.tool] if looked else []
+        ran: list[tuple[str, dict, str]] = []  # every tool with its arguments and result
+        usual, mode = mode, "laptop" if mode in ("smart", "fast") and not (asked_fast or think) and for_laptop(text) else mode
         views: list[dict] = []  # messages with the screen in them; only the last one still counts
         if resumed:
             used += [p for p in ("click",) if turn.steps]
@@ -681,7 +706,8 @@ class Agent:
             views.append(messages[-1])
 
         def empty_promise(answer: str) -> bool:
-            return promises_reminder(answer) and not {"set_reminder", "list_reminders"} & set(used)
+            asked = re.search(r"\bremind|فكر|ذكر", text, re.I)  # then every word about it counts
+            return promises_reminder(answer if asked else without_offers(answer)) and not {"set_reminder", "list_reminders"} & set(used)
 
         def event_missing(answer: str) -> bool:
             if not claims_event(answer) or {*EVENT_TOOLS, "set_reminder", "cancel_reminder"} & set(used):
@@ -697,6 +723,8 @@ class Agent:
         hurry = 0.0 if asked_smart else HURRY_SPOKEN if spoken else HURRY_TYPED
         if think and hurry:
             hurry = HURRY_THINKING_SPOKEN if spoken else HURRY_THINKING
+        elif mode == "laptop":
+            hurry = HURRY_SPOKEN  # also when typed: nobody wants to wait for "open Word"
 
         def routine_missing(answer: str) -> bool:
             return (defines_routine(text) and not {"save_routine", "set_reminder", "delete_routine"} & set(used)
@@ -707,6 +735,8 @@ class Agent:
             if self.tools.computer is None or re.search(r"[?؟]", answer) or \
                     (ACTIONS | EVENT_TOOLS | {"set_reminder", "cancel_reminder", "send_email"}) & set(used):
                 return False
+            if not wants_action(text) and re.search(r"[:«“\"]", answer) and re.search(r"\b(?:write|draft)\b|(?<!\w)[اأت]?كتب", text, re.I):
+                return False  # the text they asked for is in the answer itself
             return wants_action(text) or (is_order(text) and not used and len(answer) < 200 and says_done(answer))
 
         try:
@@ -716,7 +746,7 @@ class Agent:
                 last = step >= (DRIVE_STEPS if turn.driving else MAX_STEPS) - 1 or \
                     (turn.driving and time.monotonic() - start > DRIVE_SECONDS)
                 tools = None if last else self.tools.offered(turn.groups)
-                reply = await self._ask_ai(messages, tools, mode, spoken, hurry, think)
+                reply = await self._ask_ai(messages, tools, usual if turn.driving else mode, spoken, hurry, think)
                 if reply is None:
                     stopped = True
                     answer = self._stop_words(turn.arabic)
@@ -728,7 +758,7 @@ class Agent:
                         if word[1] == "IGNORE":
                             self._pending, self._task = still_open  # the question is still open
                             return Answer("", reply.provider, ignored=True)
-                        said = self._keep(text, "تمام، تحت أمرك." if turn.arabic else "Very well, sir.", turn, channel, hid_secret, provider, used)
+                        said = self._keep(text, "تحت أمرك يا فندم." if turn.arabic else "Very well, sir.", turn, channel, hid_secret, provider, used)
                         said.goodbye = True
                         return said
                     if failed and not checked_failed and tools and not turn.pending:
@@ -805,34 +835,38 @@ class Agent:
                     if len(result) > 400 and (name in SCREEN_ACTIONS or name == "read_screen"):
                         forget_old_views()
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                    ran.append((name, call["function"]["arguments"], result))
                     if name in SCREEN_ACTIONS or name == "read_screen":
                         views.append(messages[-1])
                     if name == "open_app" and may_drive(text):  # "open Settings and turn on dark mode"
                         turn.groups |= {"windows"} & self.tools.groups
+                if not (resumed or think or turn.driving or turn.pending or turn.picture or failed or defines_routine(text)) and \
+                        (answer := self._already_done(text, ran, turn)):
+                    break  # asking the AI once more, only to write "done", takes as long as the order itself
                 show_picture()
         except LLMError as exc:
             log.error("%s", exc)
             # Prepared actions are dropped, but reminders that were already set are still reported.
             if isinstance(exc, AllFailed) and exc.blocked:
-                problem = ("⚠️ فلتر الذكاء الاصطناعي رفض الرسالة دي، وده ساعات بيحصل بالغلط. جرّب تقولها بكلام تاني."
-                           if turn.arabic else "⚠️ The AI's own filter refused this message. That sometimes "
-                                               "happens by mistake: try saying it in other words.")
+                problem = ("⚠️ للأسف يا فندم، فلتر الذكاء الاصطناعي رفض الرسالة دي، وده ساعات بيحصل بالغلط. ممكن حضرتك تقولها بكلام تاني؟"
+                           if turn.arabic else "⚠️ I'm afraid the AI's own filter refused this message, sir. That sometimes "
+                                               "happens by mistake. Might you put it in other words?")
             elif isinstance(exc, AllFailed) and exc.offline:
-                problem = ("⚠️ مش قادر أوصل للإنترنت. لسه أقدر أعمل الأوامر البسيطة زي «افتح وورد» و«الصوت 40»، والروتين بتاعك."
-                           if turn.arabic else "⚠️ I can't reach the internet. I can still do simple orders, such as “open Word” or "
+                problem = ("⚠️ للأسف يا فندم، مش قادر أوصل للإنترنت. لسه أقدر أنفذ لحضرتك الأوامر البسيطة زي «افتح وورد» و«الصوت 40»، والروتين."
+                           if turn.arabic else "⚠️ I'm afraid I can't reach the internet, sir. I can still carry out simple orders, such as “open Word” or "
                                                "“volume 40”, and your routines.")
             else:
                 reason = exc.reason if isinstance(exc, AllFailed) else str(exc)
-                problem = ("⚠️ مش قادر أوصل للذكاء الاصطناعي دلوقتي. جرّب تاني بعد شوية." if turn.arabic else
-                           "⚠️ I couldn't reach any AI provider right now. Please try again soon.")
+                problem = ("⚠️ للأسف يا فندم، مش قادر أوصل للذكاء الاصطناعي دلوقتي. ممكن حضرتك تجرب تاني بعد شوية." if turn.arabic else
+                           "⚠️ I'm afraid I couldn't reach any AI provider just now, sir. Please try again shortly.")
                 problem += "" if spoken else f"\n{reason}"  # nobody wants to hear error codes
             if ACTIONS & set(used) and not turn.pending:  # it was done before the AI stopped answering
-                problem = "نفذت اللي طلبته، بس الذكاء الاصطناعي وقف قبل ما يرد." if turn.arabic else \
-                    "I did what I could on the computer, but the AI stopped before it could answer."
+                problem = "نفذت اللي حضرتك طلبته، بس الذكاء الاصطناعي وقف قبل ما يرد." if turn.arabic else \
+                    "I did what I could on the computer, sir, but the AI stopped before it could answer."
             return Answer(self._finish(problem, turn, hid_secret), tools_used=used)
 
         if empty_promise(answer):
-            turn.receipts.append("⚠️ ما اتسجلش أي تذكير. اطلبه تاني واكتب الوقت بوضوح." if turn.arabic else
+            turn.receipts.append("⚠️ ما اتسجلش أي تذكير. ممكن حضرتك تطلبه تاني بوقت واضح؟" if turn.arabic else
                                  "⚠️ No reminder was set. Please ask again with a clear time.")
         if event_missing(answer):
             turn.receipts.append("⚠️ ما اتغيرش أي حاجة في الكالندر." if turn.arabic else "⚠️ Nothing was changed in your calendar.")
@@ -840,7 +874,7 @@ class Agent:
             turn.receipts.append("⚠️ ما اتحفظش أي روتين." if turn.arabic else "⚠️ No routine was saved.")
         if failed and not turn.pending and not stopped and says_done(answer) and not _ADMITS.search(answer):
             log.warning("the AI says it is done, but it failed")
-            answer = "معلش، حاولت بس منفعش." if turn.arabic else "Sorry, I tried, but it didn't work."
+            answer = "بعتذر لحضرتك، حاولت بس منفعش." if turn.arabic else "My apologies, sir. I tried, but it didn't work."
             turn.receipts.append("⚠️ " + failed.removeprefix("Error: ").split("\n")[0][:200])
         if nothing_done(answer) and not resumed and not stopped:
             turn.receipts.append("⚠️ ما اتعملش أي حاجة على الجهاز." if turn.arabic else
@@ -855,6 +889,18 @@ class Agent:
             self._learn_from_mistake(*clean)
         self._last = (text if not disputed else self._last[0], answer, outside)
         return self._keep(text, answer, turn, channel, hid_secret, provider, used)
+
+    @staticmethod
+    def _already_done(text: str, ran: list[tuple[str, str, str]], turn: Turn) -> str:
+        """What to say if the last tool did everything the owner ordered. Empty if the AI has to go on."""
+        calls = []
+        for name, args, result in ran:
+            try:
+                args = json.loads(args) if isinstance(args, str) else args
+            except ValueError:
+                return ""
+            calls.append((name, args if isinstance(args, dict) else {}, result))
+        return done_words(*calls[-1], turn.arabic) if whole_order(text, calls) else ""
 
     async def _second_look(self, question: str, answer: str, now: str, provider: str) -> str:
         """What is wrong with this answer, or nothing. Another AI looks where there is one, because one rarely sees its own mistakes."""

@@ -186,16 +186,26 @@ class Turn:
 
 
 _PROMISE = re.compile(
-    r"\b(?:i['’]?ll|i will|i am going to|i'm going to)(?: \w+){0,3} remind you\b"
+    r"\b(?:i['’]?ll|i will|i shall|i am going to|i'm going to)(?: \w+){0,3} remind you\b"
     r"|\b(?:i['’]?ve|i have|i)(?: \w+)? (?:set|added|created|scheduled)\b[^.?!\n]{0,40}\breminder"
     r"|\breminder (?:is|has been|was) (?:now )?(?:set|added|created|scheduled)\b"
-    r"|(?<!\w)(?:و|ف)?(?:[هحس]|سوف )[اأ]?(?:فكر|ذكر)ك(?:م)?(?!\w)"
+    r"|(?<!\w)(?:و|ف)?(?:[هحس]|سوف )[اأ]?(?:فكر|ذكر)(?:ك(?:م)?| (?:حضرتك|سيادتك))(?!\w)"
     r"|(?<!\w)(?:اتسجل|سجلت|ضبطت|عملت|ظبطت|أضفت|تم (?:ضبط|تسجيل|إضافة|اضافة|إنشاء))(?: \w+){0,2} (?:ال)?تذكير", re.I)
 
 
 def promises_reminder(answer: str) -> bool:
     """True if the AI says it will remind the owner. Small models sometimes say so without doing it."""
     return _PROMISE.search(re.sub("[\u064B-\u0652\u0640]", "", answer)) is not None
+
+
+_OFFER = re.compile(
+    r"\b(?:if you(?: would|['’]d)? (?:wish|like|prefer|want)|should you (?:wish|like|prefer|want|need)|would you like|shall i|may i|might i)\b"
+    r"|(?<!\w)(?:لو|إذا|اذا) (?:حضرتك )?(?:ت?حب|حابب|عايز|محتاج)|(?<!\w)تحب(?!\w)", re.I)
+
+
+def without_offers(answer: str) -> str:
+    """The answer without sentences such as "Should you wish, I shall remind you": an offer isn't a promise."""
+    return " ".join(part for part in re.split(r"(?<=[.?!؟\n])", answer) if not _OFFER.search(part))
 
 
 _EVENT = re.compile(
@@ -223,7 +233,7 @@ def claims_event(answer: str) -> bool:
 
 
 _CANT = re.compile(
-    r"\b(?:i|i['’]m) (?:can['’]?t|cannot|am not able|not able|am unable|unable|don['’]?t have (?:access|a tool|the tools?|the ability|any way))\b"
+    r"\b(?:i|i['’]m) (?:can['’]?t|cannot|am not able|not able|am unable|unable|am afraid (?:i (?:can['’]?t|cannot)|that is beyond)|don['’]?t have (?:access|a tool|the tools?|the ability|any way))\b"
     r"|\b(?:no|without) access to your\b"
     r"|(?<!\w)(?:مش (?:هقدر|قادر|بقدر|ممكن)|ماقدرش|مقدرش|ما أقدرش|مبقدرش|معنديش|ماعنديش|لا (?:أستطيع|استطيع|يمكنني|أملك|املك)|ليس لدي)(?!\w)", re.I)
 

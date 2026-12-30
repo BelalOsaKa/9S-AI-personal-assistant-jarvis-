@@ -18,7 +18,7 @@ REPEATS = {"": 0, "daily": 1, "weekly": 7}
 LATE_SECONDS = 5 * 60
 MAX_ACTIVE = 200
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
-_AR_DAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+AR_DAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
 
 
 def is_arabic(text: str) -> bool:
@@ -42,7 +42,7 @@ class Reminders:
 
     def when(self, due: float, arabic: bool = False) -> str:
         t = datetime.fromtimestamp(due, self.tz)
-        day = _AR_DAYS[t.weekday()] if arabic else t.strftime("%A")
+        day = AR_DAYS[t.weekday()] if arabic else t.strftime("%A")
         return f"{day} {t:%Y-%m-%d %H:%M}"
 
     def describe(self, r: dict, arabic: bool = False) -> str:

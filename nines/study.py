@@ -316,7 +316,7 @@ class Study:
         problem = problem or ("الذكاء الاصطناعي مردّش كذا مرة." if arabic else "The AI didn't answer, several times.")
         # Something learned earlier stays usable.
         self._do("UPDATE topics SET status=?, problem=? WHERE id=?", ("ready" if topic["studied"] else "failed", problem, tid))
-        return f"⚠️ معرفتش أذاكر «{topic['name']}»: {problem}" if arabic else f"⚠️ I couldn't study “{topic['name']}”: {problem}"
+        return f"⚠️ بعتذر لحضرتك، معرفتش أذاكر «{topic['name']}»: {problem}" if arabic else f"⚠️ I regret that I couldn't study “{topic['name']}”: {problem}"
 
     async def _ask(self, system: str, text: str) -> dict:
         for _ in range(120):  # the owner's own question goes first
@@ -493,7 +493,7 @@ class Study:
     # ---- telling the owner ----
     @staticmethod
     def _nothing_new(name: str, arabic: bool) -> str:
-        return f"📚 قريت عن «{name}» تاني، ومفيش جديد مهم." if arabic else f"📚 I read about “{name}” again. Nothing important is new."
+        return f"📚 قريت عن «{name}» تاني يا فندم، ومفيش جديد مهم." if arabic else f"📚 I have read about “{name}” again, sir. Nothing important is new."
 
     def _message(self, tid: int, name: str, arabic: bool, overview: str, news: str) -> str:
         sources = "\n".join(f"- {link(p['title'], p['url'])}" for p in self._used(tid))
@@ -507,10 +507,10 @@ class Study:
 def started(name: str, before: bool, arabic: bool) -> str:
     """The answer to the owner's order."""
     if before:
-        return f"ماشي، هقرا عن «{name}» تاني وأقولك لو فيه جديد." if arabic else \
-            f"OK, I'll read about “{name}” again and tell you if anything is new."
-    return f"ماشي، هذاكر «{name}» من النت وأقولك لما أخلص." if arabic else \
-        f"OK, I'll study “{name}” on the internet and tell you when I'm done."
+        return f"حاضر يا فندم، هقرا عن «{name}» تاني وأبلغ حضرتك لو فيه جديد." if arabic else \
+            f"Certainly, sir. I shall read about “{name}” again and tell you if anything is new."
+    return f"حاضر يا فندم، هذاكر «{name}» من النت وأبلغ حضرتك لما أخلص." if arabic else \
+        f"Certainly, sir. I shall study “{name}” on the internet and report when I am done."
 
 
 def speaks_arabic(text: str, otherwise: bool = False) -> bool:

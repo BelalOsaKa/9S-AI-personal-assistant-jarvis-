@@ -231,8 +231,8 @@ class Avatar {
     _called = false;
     unawaited(hide(hidden));
     final arabic = RegExp(r'[\u0600-\u06FF]').hasMatch(text);
-    if (hidden) return arabic ? 'حاضر، ناديني لما تحتاجني.' : 'OK. Call me when you need me.';
-    return arabic ? 'أنا هنا.' : "I'm here.";
+    if (hidden) return arabic ? 'تحت أمرك يا فندم. ناديني وقت ما تحتاجني.' : 'Very good, sir. Call me should you need me.';
+    return arabic ? 'أنا في خدمة حضرتك.' : 'At your service, sir.';
   }
 
   int _turn = 0;

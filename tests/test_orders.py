@@ -42,14 +42,14 @@ def test_the_answer_to_which_one_completes_the_order(tmp_path, pc):  # noqa: F81
 def test_a_failed_action_is_tried_in_another_way(tmp_path, pc):  # noqa: F811
     agent = agent_with(tmp_path, pc, [call("delete_file", path="Downloads\\Physik.pdf"), completion("I couldn't find it."),
                                       call("delete_file", path="Downloads\\Physics Report.pdf"), completion("Deleted.")])
-    assert "Deleted." in run(agent.reply("delete the physics report")).text and pc.did == ["recycle Physics Report.pdf"]
+    assert "I have deleted Physics Report.pdf, sir." in run(agent.reply("delete the physics report")).text and pc.did == ["recycle Physics Report.pdf"]
 
 
 def test_it_cannot_say_done_after_a_failure(tmp_path, pc):  # noqa: F811
     missing = [call("delete_file", path="Downloads\\Physik.pdf"), completion("I deleted the report.")]
     agent = agent_with(tmp_path, pc, missing + missing)
     text = run(agent.reply("delete the physics report", spoken=True)).text
-    assert text.startswith("Sorry, I tried, but it didn't work.") and "deleted the report" not in text and "⚠️" in text
+    assert text.startswith("My apologies, sir. I tried, but it didn't work.") and "deleted the report" not in text and "⚠️" in text
     agent = agent_with(tmp_path, pc, [missing[0], completion("I couldn't find it, so I deleted nothing.")] * 2)
     assert "I couldn't find it" in run(agent.reply("delete the physics report")).text
 
@@ -62,7 +62,7 @@ def test_an_open_microphone_hears_others_too(tmp_path):
     assert answer.ignored and not answer.text and len(agent.memory.history("main")) == before
     assert "microphone only stayed on" in sent[1] and "microphone only stayed on" not in sent[0]
     answer = run(agent.reply("أنا كده تمام هكمل لوحدي", spoken=True, open_mic=True))
-    assert answer.goodbye and answer.text == "تمام، تحت أمرك."
+    assert answer.goodbye and answer.text == "تحت أمرك يا فندم."
     assert not run(agent.reply("say IGNORE", spoken=True)).ignored  # somebody called it, so it is for 9S
 
 

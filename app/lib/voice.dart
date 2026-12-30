@@ -130,8 +130,8 @@ class Talk extends ChangeNotifier {
     _voiceBack = DateTime(0);
     _set(TalkState.speaking);
     await _speak(const [
-      SpokenPart("Yes, sir. I'm 9S.", arabic: false),
-      SpokenPart('أنا 9S، تحت أمرك في أي وقت.', arabic: true),
+      SpokenPart('Good day, sir. I am 9S, and I am at your service.', arabic: false),
+      SpokenPart('أنا 9S يا فندم، وتحت أمر حضرتك في أي وقت.', arabic: true),
     ], _turn);
   }
 
@@ -297,7 +297,7 @@ class Talk extends ChangeNotifier {
     // Only the name: the question comes now.
     if (_woken && text.isEmpty) return listen();
     // "Stop" ends the talk, unless 9S is waiting for a yes or no: then it means no.
-    if (text.isEmpty) return openMic ? _notMeant() : _goOn("I didn't catch that.");
+    if (text.isEmpty) return openMic ? _notMeant() : _goOn("I beg your pardon, sir, I didn't catch that.");
     if (!store.asksForYes) {
       if (_quiet.hasMatch(text)) {
         unawaited(port.stopped());
@@ -309,7 +309,7 @@ class Talk extends ChangeNotifier {
         if (!store.settings.speakAnswers) return stop();
         final arabic = RegExp('[\u0600-\u06ff]').hasMatch(text);
         _set(TalkState.speaking);
-        return _speak([SpokenPart(arabic ? 'تحت أمرك في أي وقت.' : 'Any time, sir.', arabic: arabic)], turn);
+        return _speak([SpokenPart(arabic ? 'تحت أمر حضرتك في أي وقت.' : 'Always a pleasure, sir.', arabic: arabic)], turn);
       }
     }
     await _reply(text, turn, openMic: openMic);

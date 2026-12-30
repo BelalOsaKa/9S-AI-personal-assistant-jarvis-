@@ -32,6 +32,7 @@ REST_SECONDS = 600  # how long to skip a model that is overloaded or gone
 SLOW_REST_SECONDS = 60  # when another model was quicker; three times longer every time it happens again
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_TOOL_TEXT = re.compile(r"<tool_call>.*?(?:</tool_call>|\Z)|<function=\w+>.*?(?:</function>|\Z)", re.S)
 
 
 class LLMError(Exception):
@@ -82,7 +83,8 @@ class Reply:
 
 
 def strip_thinking(text: str) -> str:
-    return _THINK.sub("", text or "").strip()
+    # Small models sometimes write a tool request into the answer, as text. Nobody should see or hear that.
+    return _TOOL_TEXT.sub("", _THINK.sub("", text or "")).strip()
 
 
 def _adapt(messages: list[dict], gemini: bool) -> list[dict]:
@@ -197,6 +199,9 @@ class Router:
         # Claude shares its limits with the owner's own work, so only the "hard" questions go there.
         smart_order, fast_order = ([n for n in order if n != "claude"] for order in (smart_order, fast_order))
         self.orders = {"smart": smart_order, "fast": fast_order, "hard": ["claude", *smart_order]}
+        # Orders for the laptop: the quickest model that is good with tools and has room for many requests a minute,
+        # then the usual quick ones, starting with another provider.
+        self.laptop = self.providers.get("cerebras", [])[-1:]
         self.client = client or httpx.AsyncClient()
         self.redactor = Redactor()
         self._offline_until = 0.0
@@ -214,8 +219,10 @@ class Router:
         """|hurry|: someone is waiting. If a model hasn't answered after so many seconds, the next one is asked
         too, and the first answer counts. 0 = one after the other, which saves the free limits.
         |think|: a hard question, so the quick models think before they answer."""
-        models = [p for name in self.orders.get(mode, self.orders["smart"])
-                  for p in self.providers.get(name, [])[::-1 if mode == "fast" else 1]
+        first = self.laptop if mode == "laptop" else []
+        mode = "fast" if mode == "laptop" else mode
+        models = [p for name in ("", *self.orders.get(mode, self.orders["smart"]))
+                  for p in ([m for m in self.providers.get(name, [])[::-1 if mode == "fast" else 1] if m not in first] if name else first)
                   if p.enabled and (p.ready or name != "claude")]  # what is left of the limit is the owner's, even if all others fail
         if not models:
             raise LLMError("No AI provider is set up. Add at least one API key to the .env file.")

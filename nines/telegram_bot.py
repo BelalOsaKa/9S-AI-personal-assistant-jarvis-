@@ -81,9 +81,9 @@ class TelegramBot:
         self.old += [_text(m) for m in messages]
         lines = [f"• {datetime.fromtimestamp(m['date'], self.agent.tools.tz):%d/%m %H:%M}  {_text(m)[:300]}" for m in messages]
         if is_arabic(" ".join(self.old)):
-            await self.send(chat_id, "كنت مقفول لما بعتلي ده، فمعملتش حاجة منه:\n" + "\n".join(lines) + "\n\nأعمله دلوقتي؟ (نعم / لا)")
+            await self.send(chat_id, "بعتذر لحضرتك، كنت مقفول لما الرسالة دي وصلت، فمعملتش حاجة منها:\n" + "\n".join(lines) + "\n\nتحب حضرتك أعمله دلوقتي؟ (نعم / لا)")
         else:
-            await self.send(chat_id, "I was off when you sent this, so I haven't done it:\n" + "\n".join(lines) + "\n\nShall I do it now? (yes / no)")
+            await self.send(chat_id, "I was off when you sent this, sir, so I haven't done it:\n" + "\n".join(lines) + "\n\nShall I do it now? (yes / no)")
 
     async def handle_all(self, messages: list[dict]) -> None:
         """New messages, oldest first. The old ones from the owner are only asked about."""
@@ -112,12 +112,12 @@ class TelegramBot:
             log.warning("ignored message from stranger %s", user_id)
             return
         if not text:
-            await self.send(chat_id, "I can only read text for now. Voice notes are coming soon.")
+            await self.send(chat_id, "I'm afraid I can only read text for now, sir.")
             return
         old, self.old = self.old, []
         wanted = yes_or_no(text) if old else None
         if wanted is False:
-            await self.send(chat_id, "تمام، سبته." if is_arabic(text) else "OK, I'll leave it.")
+            await self.send(chat_id, "حاضر يا فندم، سبته." if is_arabic(text) else "Very good, sir. I shall leave it.")
             return
         for order in old if wanted else [text]:
             typing = asyncio.create_task(self._keep_typing(chat_id))

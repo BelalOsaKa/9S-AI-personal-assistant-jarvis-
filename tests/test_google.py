@@ -367,7 +367,7 @@ def test_old_orders_from_telegram_wait_for_a_yes(tmp_path):
     assert sent[3:] == ["c"]
 
 
-@pytest.mark.parametrize("said, answer", [("no", "I'll leave it"), ("what time is it?", "five")])
+@pytest.mark.parametrize("said, answer", [("no", "I shall leave it"), ("what time is it?", "five")])
 def test_old_orders_are_dropped_without_a_yes(tmp_path, said, answer):
     bot, sent, requests, message = old_orders(tmp_path, ["volume 100"], [completion("five")])
     run(bot.handle_all([message(said)]))

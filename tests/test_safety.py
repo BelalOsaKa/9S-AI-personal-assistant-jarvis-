@@ -184,7 +184,7 @@ def test_ai_cannot_fake_the_lines_written_by_code(tmp_path):
 
 def test_set_list_cancel_reminder(tmp_path):
     agent, requests = scripted(tmp_path, [
-        call("set_reminder", text="مذاكرة فيزيا", when="2030-01-01 ٢٠:٠٠"), completion("تمام"),
+        call("set_reminder", text="مذاكرة فيزيا", when="2030-01-01 ٢٠:٠٠"),  # a plain order, so the AI isn't asked to say "done"
         call("cancel_reminder", reminder_id=1), completion("اتلغى")])
     answer = run(agent.reply("فكرني أذاكر فيزيا"))
     assert "⏰ اتسجل تذكير #1 · الثلاثاء 2030-01-01 20:00 · مذاكرة فيزيا" in answer.text
@@ -196,7 +196,7 @@ def test_set_list_cancel_reminder(tmp_path):
 def test_reminder_still_reported_if_the_ai_fails_afterwards(tmp_path):
     down = httpx.Response(500, text="down")
     agent, _ = scripted(tmp_path, [call("set_reminder", text="call mum", in_minutes=30), down, down])
-    answer = run(agent.reply("remind me to call mum in 30 minutes"))
+    answer = run(agent.reply("remind me to call mum in 30 minutes and tell me why the sky is blue"))
     assert "couldn't reach" in answer.text and "Reminder set #1" in answer.text
 
 

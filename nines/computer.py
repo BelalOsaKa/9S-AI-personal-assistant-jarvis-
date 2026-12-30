@@ -91,6 +91,8 @@ def match_apps(query: str, apps: list[App]) -> list[App]:
             scores.append((10 - (len(words) - len(wanted)), app))
         elif "".join(wanted) == "".join(words):
             scores.append((11, app))
+    if not scores and wanted[0] in ("microsoft", "google", "adobe") and len(wanted) > 1:  # "Microsoft Word" is just "Word" in the Start menu
+        return match_apps(" ".join(wanted[1:]), apps)
     if not scores:  # maybe misheard or misspelled
         for app in apps:
             close = difflib.SequenceMatcher(None, " ".join(wanted), " ".join(_words(app.name))).ratio()

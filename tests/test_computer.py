@@ -398,7 +398,7 @@ def test_everything_else_goes_to_the_ai(pc, said):
 def test_simple_order_needs_no_ai(tmp_path, pc):
     agent = agent_with(tmp_path, pc, [])  # the AI has nothing to say
     answer = run(agent.reply("وقف الأغنية"))
-    assert answer.text == "حاضر." and answer.saved and pc.did == [0xB3]
+    assert answer.text == "تحت أمرك يا فندم." and answer.saved and pc.did == [0xB3]
 
 
 def test_claiming_an_action_is_sent_back(tmp_path, pc):
@@ -423,7 +423,7 @@ def test_asking_back_is_fine(tmp_path, pc):
 def test_done_is_reported_even_if_the_ai_stops(tmp_path, pc):
     agent = agent_with(tmp_path, pc, [call("open_file", path="Downloads\\Physics Report.pdf")])
     agent.router.client._transport.handler = _then_fail(agent.router.client._transport.handler)
-    assert "I did what I could" in run(agent.reply("open my physics report")).text
+    assert "I did what I could" in run(agent.reply("open my physics report and tell me what it says")).text
 
 
 def _then_fail(handler):

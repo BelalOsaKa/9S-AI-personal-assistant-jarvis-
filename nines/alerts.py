@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 
 from .llm import LLMError
 from .memory import Memory
-from .reminders import _AR_DAYS
+from .reminders import AR_DAYS
 from .training import _items, _json
 
 log = logging.getLogger("nines.alerts")
@@ -123,7 +123,7 @@ class Alerts:
         level = next((b for b in reversed(BATTERY) if percent <= b), None)
         if level is None or not self._once("battery", str(level)):
             return ""
-        return f"🔋 البطارية {percent}%. وصّل الشاحن." if arabic else f"🔋 The battery is at {percent}%. Plug in the charger."
+        return f"🔋 البطارية {percent}% يا فندم. أنصح حضرتك توصل الشاحن." if arabic else f"🔋 The battery is at {percent}%, sir. Might I suggest the charger?"
 
     def _disk(self, arabic: bool, now: datetime) -> list[str]:
         out = []
@@ -136,8 +136,8 @@ class Alerts:
                 continue
             name, free = str(drive)[:2], f"{space.free / 1024 ** 3:.1f}"
             if self._once(f"disk {name}", f"{now:%G-%V}"):  # once a week
-                out.append(f"💾 فاضل {free} جيجا بس على {name}. فضّي مساحة قبل ما الجهاز يبطأ." if arabic
-                           else f"💾 Only {free} GB is left on {name}. Free some space before Windows gets slow.")
+                out.append(f"💾 فاضل {free} جيجا بس على {name} يا فندم. أنصح حضرتك تفضّي مساحة قبل ما الجهاز يبطأ." if arabic
+                           else f"💾 Only {free} GB is left on {name}, sir. I would advise freeing some space before Windows gets slow.")
         return out
 
     async def _events(self, arabic: bool, now: datetime) -> list[str]:
@@ -154,7 +154,7 @@ class Alerts:
             if self._once(f"event {title}", e["start"].isoformat()):
                 minutes = max(1, round((e["start"] - now).total_seconds() / 60))
                 place = f" · {_clean(e['place'])}" if e["place"] else ""
-                out.append(f"📅 «{title}» بعد {minutes} دقيقة{place}" if arabic else f"📅 “{title}” starts in {minutes} min{place}")
+                out.append(f"📅 «{title}» بعد {minutes} دقيقة يا فندم{place}" if arabic else f"📅 “{title}” starts in {minutes} min, sir{place}")
         return out
 
     async def _mail(self, arabic: bool) -> list[str]:
@@ -168,7 +168,7 @@ class Alerts:
         if not new:
             return []
         lines = "\n".join(f"- {_clean(m.sender)}: {_clean(m.subject)}" for m in new)
-        return [f"📧 إيميل مهم:\n{lines}" if arabic else f"📧 Important email:\n{lines}"]
+        return [f"📧 وصل لحضرتك إيميل مهم:\n{lines}" if arabic else f"📧 Important email for you, sir:\n{lines}"]
 
     async def _dates(self, router, arabic: bool, now: datetime) -> list[str]:
         today = f"{now:%Y-%m-%d}"
@@ -203,7 +203,7 @@ class Alerts:
                 continue
             weekday = date.fromisoformat(day).weekday()
             if arabic:
-                out.append(f"📌 {'النهارده' if away == 0 else 'بكرة'} ({_AR_DAYS[weekday]}): {text}")
+                out.append(f"📌 {'النهارده' if away == 0 else 'بكرة'} ({AR_DAYS[weekday]}): {text}")
             else:
                 out.append(f"📌 {'Today' if away == 0 else 'Tomorrow'} ({date.fromisoformat(day):%A}): {text}")
         return out

@@ -38,35 +38,35 @@ HABIT_WINDOW = 21 * 86400
 
 # id, topic, English, Arabic
 BANK = [
-    ("name", "about", "What should I call you, and how old are you?", "تحب أناديك بإيه، وعندك كام سنة؟"),
-    ("study", "studies", "What do you study, and which year are you in?", "بتدرس إيه، وفي سنة كام؟"),
-    ("style", "rule", "How do you like my answers: short or detailed, serious or relaxed?",
-     "بتحب ردودي تكون إزاي: قصيرة ولا مفصلة، رسمية ولا بهزار؟"),
+    ("name", "about", "How would you like me to address you, and may I ask your age?", "تحب أنادي حضرتك بإيه، وسن حضرتك كام؟"),
+    ("study", "studies", "What do you study, and which year are you in?", "حضرتك بتدرس إيه، وفي سنة كام؟"),
+    ("style", "rule", "How do you prefer my answers: brief or detailed?",
+     "حضرتك بتفضل ردودي تكون مختصرة ولا مفصلة؟"),
     ("goal", "goals", "What is the most important thing you want to finish in the next few months?",
-     "إيه أهم حاجة عايز تخلصها في الشهور الجاية؟"),
+     "إيه أهم حاجة حضرتك عايز تخلصها في الشهور الجاية؟"),
     ("day", "routine", "What does a normal day look like for you, from waking up to sleeping?",
-     "يومك العادي بيمشي إزاي، من أول ما تصحى لحد ما تنام؟"),
-    ("fun", "likes", "What do you enjoy most in your free time?", "إيه أكتر حاجة بتستمتع بيها في وقت فراغك؟"),
-    ("projects", "work", "Which projects are you working on now?", "شغال على مشاريع إيه دلوقتي؟"),
+     "يوم حضرتك العادي بيمشي إزاي، من أول ما تصحى لحد ما تنام؟"),
+    ("fun", "likes", "What do you enjoy most in your free time?", "إيه أكتر حاجة حضرتك بتستمتع بيها في وقت فراغك؟"),
+    ("projects", "work", "Which projects are you working on now?", "حضرتك شغال على مشاريع إيه دلوقتي؟"),
     ("people", "people", "Who are the people you talk about most, and who are they to you?",
-     "مين أكتر ناس بتتكلم عنهم، ويقربولك إيه؟"),
+     "مين أكتر ناس حضرتك بتتكلم عنهم، ويقربوا لحضرتك إيه؟"),
     ("hard", "studies", "Which subject is the hardest for you, and which one do you like most?",
-     "إيه أصعب مادة عليك، وإيه أكتر مادة بتحبها؟"),
+     "إيه أصعب مادة على حضرتك، وإيه أكتر مادة بتحبها؟"),
     ("annoy", "rule", "What should I never do, or what annoys you in an assistant?",
-     "إيه الحاجة اللي ماينفعش أعملها أبدًا، أو بتضايقك في أي مساعد؟"),
-    ("focus", "routine", "When do you focus best, and what distracts you?", "بتركز أحسن إمتى، وإيه اللي بيشتتك؟"),
-    ("dream", "goals", "Where would you like to be in five years?", "نفسك تكون فين بعد خمس سنين؟"),
-    ("tools", "work", "Which programs and websites do you use every day?", "إيه البرامج والمواقع اللي بتستخدمها كل يوم؟"),
-    ("music", "likes", "What music, films, games or sports do you like?", "بتحب مزيكا وأفلام وألعاب ورياضة إيه؟"),
-    ("skills", "work", "What are you really good at, and what do you want to learn?", "إنت شاطر في إيه، ونفسك تتعلم إيه؟"),
-    ("week", "routine", "Which days are busy for you, and which are free?", "إيه الأيام الزحمة عندك، وإيه الأيام الفاضية؟"),
+     "إيه الحاجة اللي ماينفعش أعملها أبدًا، أو بتضايق حضرتك في أي مساعد؟"),
+    ("focus", "routine", "When do you focus best, and what distracts you?", "حضرتك بتركز أحسن إمتى، وإيه اللي بيشتتك؟"),
+    ("dream", "goals", "Where would you like to be in five years?", "حضرتك تتمنى تكون فين بعد خمس سنين؟"),
+    ("tools", "work", "Which programs and websites do you use every day?", "إيه البرامج والمواقع اللي حضرتك بتستخدمها كل يوم؟"),
+    ("music", "likes", "What music, films, games or sports do you like?", "حضرتك بتحب مزيكا وأفلام وألعاب ورياضة إيه؟"),
+    ("skills", "work", "What are you really good at, and what do you want to learn?", "حضرتك متميز في إيه، وتحب تتعلم إيه؟"),
+    ("week", "routine", "Which days are busy for you, and which are free?", "إيه الأيام الزحمة عند حضرتك، وإيه الأيام الفاضية؟"),
     ("dates", "people", "Which birthdays or dates should I never let you forget?",
-     "إيه أعياد الميلاد أو المواعيد اللي مش لازم أخليك تنساها؟"),
-    ("help", "goals", "What would you like me to take off your shoulders?", "إيه أكتر حاجة تحب أشيلها عنك؟"),
+     "إيه أعياد الميلاد أو المواعيد اللي ماينفعش أخلي حضرتك تنساها؟"),
+    ("help", "goals", "What would you like me to take off your shoulders?", "إيه أكتر حاجة تحب أشيلها عن حضرتك؟"),
     ("place", "about", "Which city do you live in, and how do you get to your university or work?",
-     "ساكن في مدينة إيه، وبتروح الجامعة أو الشغل إزاي؟"),
+     "حضرتك ساكن في مدينة إيه، وبتروح الجامعة أو الشغل إزاي؟"),
     ("learn", "studies", "How do you learn best: reading, videos, or solving problems?",
-     "بتذاكر أحسن إزاي: قراية، ولا فيديوهات، ولا حل مسائل؟"),
+     "حضرتك بتذاكر أحسن إزاي: قراية، ولا فيديوهات، ولا حل مسائل؟"),
 ]
 
 _NAME = r"(?:(?:9 ?s|nine ess|ناين اس) )?"
@@ -103,7 +103,8 @@ Return only JSON:
 - parts: first split their answer into every separate thing they said. Then write a fact for each part that is lasting,
   also for likes, dislikes and how they want 9S to talk.
 - right: only when 9S made a statement: whether they say it is true.
-- say: a warm, natural reaction of at most 12 words in {language}, without a question.
+- say: a courteous, natural reaction of at most 12 words in {language}, without a question, as a refined butler would say it to the master of the
+  house: no slang, no exclamation marks, in Arabic «حضرتك» and never «إنت».
 - follow_up: usually "". Only if they mentioned something special, one short question in {language} about exactly that.
   Never a general question about their studies, work, day or interests: those come later anyway.
 
@@ -112,7 +113,7 @@ Known facts:
 
 GUESS = """You are 9S, testing how well you know your owner. From the facts below, write {count} statements to them in {language}
 that they can call right or wrong. Two say a fact in your own words. The others are real guesses that aren't written in the
-facts but follow from several of them, such as what they would choose or how they work. Say "you". Nothing about health,
+facts but follow from several of them, such as what they would choose or how they work. Say "you" (in Arabic «حضرتك»). Nothing about health,
 religion, politics or anything embarrassing. One short sentence each, and not a question.
 Return only JSON: {{"items": [{{"text": "...", "note": "...", "fact": 12, "topic": "..."}}]}} where fact is the id, or 0 for a
 guess, and note is the statement as a short note about them without "you" or "probably", such as "Prefers quiet places".
@@ -121,7 +122,8 @@ Topics: about, studies, work, routine, goals, people, likes, other.
 Facts:
 {facts}"""
 
-QUESTION = """You are 9S, interviewing your owner to know them better. Write one new short, friendly question in {language} about
+QUESTION = """You are 9S, interviewing your owner to know them better. Write one new short, courteous question in {language}, as a
+refined butler would ask it (in Arabic with «حضرتك», never «إنت»), about
 something useful that the facts below don't tell yet. Nothing about health, religion, politics or passwords.
 Return only JSON: {{"question": "..."}}
 
@@ -325,11 +327,11 @@ class Trainer:
     async def _start_interview(self, channel: str, arabic: bool) -> Said:
         question = await self._next_question(arabic)
         if not question:
-            return Said("خلصت كل أسئلتي دلوقتي. جرّب بعدين." if arabic else "I'm out of questions for now. Try again later.")
+            return Said("خلصت كل أسئلتي دلوقتي يا فندم. ممكن نكمل بعدين." if arabic else "I have no further questions for now, sir. Perhaps another time.")
         self._keep({"kind": "interview", "channel": channel, "arabic": arabic, "question": question, "number": 1,
                     "learned": 0})
-        intro = (f"تمام، {QUESTIONS} أسئلة بس. قول «عدي» لو مش عايز تجاوب، أو «كفاية» عشان نوقف." if arabic else
-                 f"Great, just {QUESTIONS} questions. Say “skip” to pass on one, or “stop” to end.")
+        intro = (f"تحت أمر حضرتك، {QUESTIONS} أسئلة بس. حضرتك تقدر تقول «عدي» لو مش حابب تجاوب، أو «كفاية» عشان نوقف." if arabic else
+                 f"Very good, sir. Only {QUESTIONS} questions. Say “skip” to pass on one, or “stop” to end.")
         return Said(f"{intro}\n\n{question}")
 
     async def _answered(self, state: dict, text: str, said: str, arabic: bool, spoken: bool) -> Said | None:
@@ -356,7 +358,7 @@ class Trainer:
         state["learned"] += len(new)
         notes = [("🧠 عرفت: " if arabic else "🧠 Learned: ") + n for n in new]
         say = _line(data.get("say"), 120) if data.get("kind") != "skip" else ""
-        say = say or ("ماشي." if arabic else "OK.")
+        say = say or ("حاضر يا فندم." if arabic else "Very good, sir.")
         follow_up = _question(data.get("follow_up")) if new and not state.get("followed") else ""
         if follow_up:
             state |= {"question": follow_up, "followed": True}
@@ -372,8 +374,8 @@ class Trainer:
 
     async def _start_quiz(self, channel: str, arabic: bool) -> Said:
         if sum(f["topic"] != "lesson" for f in self.memory.facts(1000)) < MIN_FACTS:
-            return Said("لسه معرفش عنك كفاية عشان أختبر نفسي. قول «اعمل معايا انترفيو» الأول." if arabic else
-                        "I don't know enough about you yet to test myself. Say “interview me” first.")
+            return Said("للأسف لسه معرفش عن حضرتك كفاية عشان أختبر نفسي. قول «اعمل معايا انترفيو» الأول." if arabic else
+                        "I'm afraid I don't know enough about you yet to test myself, sir. Say “interview me” first.")
         try:
             data, provider = await self._ask(GUESS.format(count=STATEMENTS, facts=self._facts(),
                                              language="Egyptian Arabic" if arabic else "English"), "Your statements?", "smart")
@@ -386,12 +388,12 @@ class Trainer:
                 items.append({"text": text, "fact": fact, "note": _line(item.get("note"), 160) or text,
                               "topic": item.get("topic") if item.get("topic") in TOPICS else "other"})
         if len(items) < 3:
-            return Said("معرفتش أجهز الاختبار دلوقتي. جرّب تاني بعد شوية." if arabic else
-                        "I couldn't prepare the test right now. Please try again soon.")
+            return Said("بعتذر لحضرتك، معرفتش أجهز الاختبار دلوقتي. ممكن نجرب تاني بعد شوية." if arabic else
+                        "My apologies, sir. I couldn't prepare the test just now. Please try again soon.")
         state = {"kind": "quiz", "channel": channel, "arabic": arabic, "items": items, "at": 0, "right": 0, "guesses": 0,
                  "guessed": 0, "learned": 0}
-        intro = (f"هقول {len(items)} حاجات عنك، وإنت قولي صح ولا غلط." if arabic else
-                 f"I'll say {len(items)} things about you. Tell me if each one is right or wrong.")
+        intro = (f"هقول {len(items)} حاجات عن حضرتك، وحضرتك تقولي صح ولا غلط." if arabic else
+                 f"I shall say {len(items)} things about you, sir. Kindly tell me if each one is right or wrong.")
         return Said(f"{intro}\n\n{self._state_it(state)}", provider=provider)
 
     def _state_it(self, state: dict) -> str:
@@ -406,14 +408,14 @@ class Trainer:
         if said in _SKIP:
             if not state["asking"]:
                 state["skipped"] = state.get("skipped", 0) + 1
-            return self._go_on(state, "ماشي." if arabic else "OK.", [], "")
+            return self._go_on(state, "حاضر يا فندم." if arabic else "Very good, sir.", [], "")
         verdict = True if said in _RIGHT else False if said in _WRONG else yes_or_no(text)
         if state["asking"] or verdict is None:
             try:
                 data, provider = await self._read(state, text, arabic, spoken)
             except LLMError:
-                return Said("مش قادر أفهم الرد دلوقتي. قول «صح» أو «غلط»." if arabic else
-                            "I can't work that out right now. Just say “right” or “wrong”.")
+                return Said("بعتذر لحضرتك، مش قادر أفهم الرد دلوقتي. يكفي «صح» أو «غلط»." if arabic else
+                            "Forgive me, sir, I can't work that out just now. A simple “right” or “wrong” will do.")
             if data.get("kind") == "other":
                 self._something_else(state)
                 return None
@@ -428,21 +430,21 @@ class Trainer:
             notes += [("🧠 عرفت: " if arabic else "🧠 Learned: ") + n for n in new]
             say = _line(data.get("say"), 120)
             if state["asking"]:
-                return self._go_on(state, say or ("فهمت." if arabic else "Got it."), notes, provider)
+                return self._go_on(state, say or ("مفهوم يا فندم." if arabic else "Understood, sir."), notes, provider)
             verdict = not wrong
             self._count(state, item, verdict)
-            return self._go_on(state, say or ("ماشي." if arabic else "OK."), notes, provider)
+            return self._go_on(state, say or ("حاضر يا فندم." if arabic else "Very good, sir."), notes, provider)
         self._count(state, item, verdict)
         if verdict:
             if not item["fact"] and not self.memory.knows(item["note"]):  # a guess that the owner confirmed
                 self.memory.add_fact(item["note"], item["topic"], "test")
                 state["learned"] += 1
                 notes = [("🧠 عرفت: " if arabic else "🧠 Learned: ") + item["note"]]
-            return self._go_on(state, "حلو." if arabic else "Good.", notes, "")
+            return self._go_on(state, "يسعدني ده." if arabic else "I am glad to hear it.", notes, "")
         state["asking"] = True
         state["question"] = f"{item['text']} — {'غلط. إيه الصح؟' if arabic else 'wrong. What is right?'}"
         self._keep(state)
-        return Said("غلطت فيها. إيه الصح؟" if arabic else "I got that wrong. What is right?", self._forget_wrong(item, arabic))
+        return Said("بعتذر لحضرتك، غلطت فيها. إيه الصح؟" if arabic else "My mistake, sir. What is right?", self._forget_wrong(item, arabic))
 
     def _forget_wrong(self, item: dict, arabic: bool) -> list[str]:
         """The owner says it isn't true, so it goes, and they are told."""
@@ -472,20 +474,20 @@ class Trainer:
         arabic, learned = state["arabic"], state["learned"]
         if state["kind"] == "interview":
             if arabic:
-                return Said(f"خلصنا. عرفت عنك {learned} حاجة جديدة، وتقدر تشوفها أو تمسحها من صفحة Memory.")
-            return Said(f"That's all. I learned {learned} new thing{'' if learned == 1 else 's'} about you. "
+                return Said(f"خلصنا، وبشكر حضرتك. عرفت {learned} حاجة جديدة، وحضرتك تقدر تشوفها أو تمسحها من صفحة Memory.")
+            return Said(f"That is all, sir. Thank you. I learned {learned} new thing{'' if learned == 1 else 's'} about you. "
                         "You can see or delete them on the Memory page.")
         judged = state.get("judged", 0)
         if not judged or stopped and judged < 3:
-            return Said("ماشي، وقفنا الاختبار." if arabic else "OK, I stopped the test.")
+            return Said("حاضر يا فندم، وقفنا الاختبار." if arabic else "Very good, sir. I have stopped the test.")
         scores = self._load("scores", [])
         last = scores[-1] if scores else None
         self._save("scores", [*scores, {"when": time.time(), "right": state["right"], "of": judged}][-50:])
         if arabic:
-            words = f"عرفت {state['right']} من {judged}"
+            words = f"يا فندم، عرفت {state['right']} من {judged}"
             words += f"، ومن {state['guesses']} تخمينات طلع {state['guessed']} صح." if state["guesses"] else "."
             return Said(words + (f" المرة اللي فاتت كانت {last['right']} من {last['of']}." if last else ""))
-        words = f"I got {state['right']} of {judged}"
+        words = f"I got {state['right']} of {judged}, sir"
         words += f". Real guesses: {state['guessed']} of {state['guesses']}." if state["guesses"] else "."
         return Said(words + (f" Last time it was {last['right']} of {last['of']}." if last else ""))
 

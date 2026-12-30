@@ -26,6 +26,7 @@ control of your Windows computer, a Windows app, a web page and a Telegram bot.
 | `nines/think.py` | Decides which messages are hard, doubt an answer, or hold several orders. |
 | `nines/calculate.py` | The calculator for sums, dates and counts. It can't reach files, programs or the internet. |
 | `nines/exam.py` | The same test questions every time, to see if 9S got smarter. |
+| `nines/quick.py` | Makes laptop orders quick: finds and lists files without an AI, and says "done" itself. |
 | `nines/agent.py` | The thinking loop: builds context, asks the AI, runs tools, answers. Commands like `/fast`. |
 | `nines/memory.py` | Long-term memory in `data/9s.db`. Arabic search ignores diacritics. |
 | `nines/tools.py` | Tools 9S can use: `web_search`, `read_webpage`, `remember`, `forget`, `search_memory`, `get_datetime`, reminders and documents. |
@@ -285,6 +286,9 @@ score with last time. It takes a few minutes and uses some of the day's free lim
 
 - **Thinking first:** for sums, dates and typed questions that need thought ("explain", "compare", "solve", "اشرح", "احسب"), the AI is
   told to think before it answers. That takes some seconds longer. Quick orders stay quick, and `/fast` always skips it.
+- **Orders for the laptop are the other way round:** they go to the quickest AI first (the last model in `CEREBRAS_MODEL`, if you have a
+  Cerebras key), and after one plain order 9S says itself that it is done. Finding a file, listing a folder and the free space on
+  your drives need no AI at all: *"find my control report"*, *"what is in my Downloads folder?"*, *"فاضل كام مساحة؟"*.
 - **A calculator:** sums, percentages, dates and counts are worked out by code. If the AI does one in its head, 9S sends it back.
 - **A second look:** when you type a hard question, an AI checks the answer before you see it, usually a different one. It is skipped
   for texts it writes for you, and when you have waited long already.
@@ -364,6 +368,11 @@ From 23:00 to 7:00, only the battery and your calendar may disturb you. To find 
 day.
 
 ## Talking to 9S
+
+9S speaks as a refined butler does to the master of the house: formal, calm and brief, with "sir" in English and
+«حضرتك» and «يا فندم» in Egyptian Arabic. Texts it writes for others keep the tone that fits them. To change something,
+tell it, such as "say sir less often": it saves that as a rule, which you can delete on the Memory page. The manner itself
+is in `nines/persona.py`.
 
 In the Windows app, press **Ctrl+Alt+9** anywhere, or the microphone in the chat, and talk in Arabic or English.
 It says "Yes, sir" when you call it or click it, and then listens (only a beep if **Read answers aloud** is off).

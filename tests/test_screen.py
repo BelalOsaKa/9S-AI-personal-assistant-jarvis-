@@ -405,7 +405,7 @@ def test_an_email_cannot_start_it(tmp_path, ui):
 
 def test_a_simple_order_needs_no_ai(tmp_path, ui):
     agent, sent = agent_with(tmp_path, ui)
-    assert run(agent.reply("click save")).text == "Done."
+    assert run(agent.reply("click save")).text == "Very good, sir."
     assert ui.did == ["move 150,25", "click"] and sent == []
     assert "❓" in run(agent.reply("click delete page")).text
     assert "✅" in run(agent.reply("yes")).text and sent == []
@@ -428,5 +428,5 @@ def test_stop_while_the_ai_thinks(tmp_path, ui):
         assert agent.stop()
         return await asyncio.wait_for(job, 3)
     answer = run(go())
-    assert answer.text.startswith("Stopped.") and "Click “Save”" in answer.text and len(ui.did) == 2
+    assert answer.text.startswith("I have stopped, sir.") and "Click “Save”" in answer.text and len(ui.did) == 2
     assert not agent.stop()  # nothing to stop any more

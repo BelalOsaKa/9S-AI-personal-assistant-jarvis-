@@ -90,13 +90,14 @@ def test_says_it_cant(text, cant):
 
 
 def test_the_next_message_keeps_the_tools_of_this_one(tmp_path):
-    agent, bodies = full_agent(tmp_path, [call("list_folder", path="Documents"), completion("Two files."), completion("ok"), completion("ok")])
-    run(agent.reply("what is in my documents folder?"))
+    agent, bodies = full_agent(tmp_path, [completion("ok"), completion("ok")])
+    run(agent.reply("what is in my documents folder?"))  # answered without the AI
+    assert not bodies
     run(agent.reply("and the second one?"))
-    assert "read_file" in names(bodies[2])
+    assert "read_file" in names(bodies[0])
     run(agent.reply("/reset"))
     run(agent.reply("and the third one?"))
-    assert "read_file" not in names(bodies[3])
+    assert "read_file" not in names(bodies[1])
 
 
 def test_old_long_messages_are_shortened(tmp_path):

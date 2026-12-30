@@ -494,7 +494,7 @@ void main() {
       expect(talk.state, TalkState.listening);
       expect(port.calls.last, 'go on'); // without "Yes, sir" or a beep
       await say('خلاص شكرا يا 9S');
-      expect((port.said.single.text, api.received.length), ('تحت أمرك في أي وقت.', 1)); // no AI needed
+      expect((port.said.single.text, api.received.length), ('تحت أمر حضرتك في أي وقت.', 1)); // no AI needed
       port.event('spoken');
       await settle();
       expect(talk.state, TalkState.quiet);
@@ -602,7 +602,7 @@ void main() {
       await say(''); // only "9S": wait for the question
       expect(talk.state, TalkState.listening);
       await say('');
-      expect((talk.state, talk.problem), (TalkState.listening, "I didn't catch that."));
+      expect((talk.state, talk.problem), (TalkState.listening, "I beg your pardon, sir, I didn't catch that."));
       expect(api.received.length, 1);
       await talk.stop();
 
@@ -854,7 +854,7 @@ void main() {
         await settle();
       }
 
-      expect(await store.send('9S, hide!'), 'OK. Call me when you need me.');
+      expect(await store.send('9S, hide!'), 'Very good, sir. Call me should you need me.');
       expect(api.received, isEmpty); // no AI needed
       expect([avatar.visible, store.settings.avatarHidden], [false, true]);
       await avatar.start(); // still hidden after a restart
@@ -869,7 +869,7 @@ void main() {
       expect(avatar.visible, isTrue);
 
       await hear('اختفي');
-      expect([avatar.visible, port.said.single.text], [false, 'حاضر، ناديني لما تحتاجني.']);
+      expect([avatar.visible, port.said.single.text], [false, 'تحت أمرك يا فندم. ناديني وقت ما تحتاجني.']);
       port.event('spoken');
       await hear('some film', named: false); // nobody called it
       expect([avatar.visible, store.settings.avatarHidden], [false, true]);
@@ -879,7 +879,7 @@ void main() {
       body.onEvent!('hide', {}); // from its menu
       await settle();
       expect(avatar.visible, isFalse);
-      expect(await store.send('ارجع'), 'أنا هنا.');
+      expect(await store.send('ارجع'), 'أنا في خدمة حضرتك.');
       await settle();
       expect(avatar.visible, isTrue);
     });

@@ -260,7 +260,7 @@ def test_a_job_without_an_ai(world, monkeypatch):
     world.replies = [httpx.Response(429, text="limit")] * 40
     world.tools.jobs.add("قارن اللابتوبات", True)
     run(world.agent._work())
-    assert world.told[0].startswith("⚠️ مقدرتش أخلص") and world.tools.jobs.list()[0]["status"] == "failed"
+    assert world.told[0].startswith("⚠️ بعتذر لحضرتك، مقدرتش أخلص") and world.tools.jobs.list()[0]["status"] == "failed"
 
 
 def test_a_job_that_breaks_doesnt_start_again(world, monkeypatch):

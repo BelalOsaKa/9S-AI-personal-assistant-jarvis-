@@ -72,7 +72,7 @@ def load_settings() -> Settings:
         "groq": provider("groq", "https://api.groq.com/openai/v1",
                          "GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-120b"),
         "cerebras": provider("cerebras", "https://api.cerebras.ai/v1",
-                             "CEREBRAS_API_KEY", "CEREBRAS_MODEL", "gpt-oss-120b"),
+                             "CEREBRAS_API_KEY", "CEREBRAS_MODEL", "gpt-oss-120b,qwen-3.8-27b"),
         "openrouter": provider("openrouter", "https://openrouter.ai/api/v1",
                                "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "openrouter/free"),
         "ollama": provider("ollama", _env("OLLAMA_URL", "http://localhost:11434/v1"),

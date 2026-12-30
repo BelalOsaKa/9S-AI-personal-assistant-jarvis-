@@ -160,7 +160,7 @@ def test_the_test(tmp_path):
     assert "You would pick a quiet cafe. Right?" in answer and "Learned: Works best at night" in answer
     assert "What is right?" in run(agent.reply("no")).text
     end = run(agent.reply("I like noisy places")).text
-    assert "I got 2 of 3. Real guesses: 1 of 2." in end
+    assert "I got 2 of 3, sir. Real guesses: 1 of 2." in end
     assert "Prefers noisy places" in texts(agent) and "You like tea." not in texts(agent)
     assert [(s["right"], s["of"]) for s in agent.trainer.progress()["scores"]] == [(2, 3)]
 
