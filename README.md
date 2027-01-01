@@ -394,6 +394,9 @@ Then wait for "Yes, sir", or say your question right after the name and it skips
   or Groq to become text, so don't say passwords. If the name wasn't really said, 9S ignores the text.
 - Critical actions still need your yes. In a conversation you can say it aloud. A much quieter voice, such as a TV further away,
   isn't listened to, but someone next to you could say it too.
+- **Hearing you:** your words are written down by Google's speech model, which knows Egyptian Arabic mixed with English. It is
+  free for about 300 sentences a day; then Gemini and Groq take over, with more mistakes. To spell names right, it also gets a
+  list of them: your apps, routines, studied topics, connected files and the names in 9S's memories.
 - **Its voice:** a natural man's voice, in Egyptian Arabic and English. Choose one of four in Settings and hear it at once.
   Google makes it with your Gemini key, so the answers that are read aloud go there, like the chat. If Google is busy,
   offline or your free quota is used up, the voice of Windows takes over by itself; you can also choose it for good.

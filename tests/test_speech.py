@@ -52,10 +52,10 @@ def test_quickest_gemini_model_first_then_the_others():
 
     def handler(request):
         asked.append(request.url.path)
-        return httpx.Response(503) if "quick" in request.url.path else heard("أهلا")
+        return heard("أهلا") if "smart" in request.url.path else httpx.Response(503)
 
     assert run(make_speech(handler, "gemini").transcribe(WAV)) == ("أهلا", False)
-    assert asked == ["/v1beta/models/quick:generateContent", "/v1beta/models/smart:generateContent"]
+    assert asked == ["/v1beta/models/gemini-transcribe-1:generateContent", "/v1beta/models/quick:generateContent", "/v1beta/models/smart:generateContent"]
 
 
 def test_groq_helps_out():
@@ -66,7 +66,7 @@ def test_groq_helps_out():
         return httpx.Response(200, json={"text": " hello"}) if "audio" in request.url.path else httpx.Response(429)
 
     assert run(make_speech(handler, "gemini", "groq").transcribe(WAV)) == ("hello", False)
-    assert "quick" in asked[0] and len(asked) == 2
+    assert "transcribe" in asked[0] and "quick" in asked[1] and len(asked) == 3
 
 
 def test_the_instruction_does_not_mention_the_name():
@@ -89,10 +89,10 @@ def test_thanks_and_unsure_words_that_another_model_understands():
     def handler(request):
         if "audio" in request.url.path:
             return httpx.Response(200, json={"text": "you"})
-        return httpx.Response(503) if "quick" in request.url.path else heard("افتح الوورد")
+        return heard("افتح الوورد") if "smart" in request.url.path else httpx.Response(503)
 
     assert run(make_speech(handler, "gemini", "groq").transcribe(WAV)) == ("افتح الوورد", False)
-    assert run(make_speech(lambda r: heard("NOTHING\n"), "gemini").transcribe(WAV)) == ("", False)
+    assert run(make_speech(lambda r: httpx.Response(503) if "transcribe" in r.url.path else heard("NOTHING\n"), "gemini").transcribe(WAV)) == ("", False)
 
 
 def test_a_slow_model_gets_competition(monkeypatch):
@@ -212,3 +212,46 @@ def test_one_provider_away_is_not_offline():
         return httpx.Response(500)
     with pytest.raises(SpeechError, match="right now"):
         run(make_speech(handler, "groq", "gemini").transcribe(WAV))
+
+
+def test_the_speech_model_comes_first_and_gets_names(tmp_path):
+    asked = []
+
+    def handler(request):
+        asked.append((request.url.path, json.loads(request.content)))
+        return heard("افتح الـ Arduino IDE.")
+
+    s = make_speech(handler, "gemini", "groq")
+    s.names = lambda: ["Arduino  IDE", "9S", "x", "وضع المذاكرة"]
+    assert run(s.transcribe(WAV)) == ("افتح الـ Arduino IDE.", False)
+    (path, body), = asked
+    hints = body["generationConfig"]["audioTranscriptionConfig"]
+    assert path.endswith("gemini-transcribe-1:generateContent") and "ar-EG" in hints["languageCodes"] and "systemInstruction" not in body
+    assert {"Arduino IDE", "وضع المذاكرة", "واتساب"} <= set(hints["customVocabulary"]) and not {"9S", "x"} & set(hints["customVocabulary"])
+
+
+def test_broken_hints_do_not_matter():
+    s = make_speech(lambda r: heard("أهلا"), "gemini")
+    s.names = lambda: 1 / 0
+    assert run(s.transcribe(WAV)) == ("أهلا", False)
+
+
+def test_a_used_up_model_rests():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path.split("/")[-1].split(":")[0])
+        return httpx.Response(429, json={"quotaId": "RequestsPerDay"}) if "transcribe" in request.url.path else heard("أهلا")
+
+    s = make_speech(handler, "gemini")
+    assert [run(s.transcribe(WAV))[0] for _ in range(3)] == ["أهلا"] * 3
+    assert asked == ["gemini-transcribe-1", "quick", "quick", "quick"]
+
+
+def test_names_come_from_what_9s_knows(tmp_path):
+    agent = make_agent(tmp_path, lambda r: heard(""))
+    agent.memory.add_fact("Studies at E-JUST with Mostafa", "studies", "test")
+    agent.memory.add_fact("بيشتغل على ESP32 كل يوم", "work", "test")
+    agent.tools.routines.save("وضع المذاكرة", [{"do": "volume", "what": "20"}])
+    names = agent._names()
+    assert {"E-JUST", "Mostafa", "ESP32", "وضع المذاكرة"} <= set(names) and "Studies" not in names

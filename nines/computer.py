@@ -151,6 +151,11 @@ class Computer:
         return self._apps
 
     @property
+    def known_apps(self) -> list[App]:
+        """Those found so far. Asking Windows takes a while."""
+        return self._apps
+
+    @property
     def apps(self) -> list[App]:
         return self._apps or self.load_apps()
 

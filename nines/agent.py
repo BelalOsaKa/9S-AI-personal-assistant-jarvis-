@@ -154,7 +154,7 @@ class Agent:
                                   settings.telegram_token, settings.web_token, *settings.calendar_urls,
                                   settings.tavily_key, settings.gmail_password, settings.gmail_password.replace(" ", "")])
         router.redactor = tools.log.redactor = self.redactor
-        self.speech = Speech(settings.providers, router.client)
+        self.speech = Speech(settings.providers, router.client, self._names)
         self.voice = Voice(settings.providers, router.client)
         self.voice.offline = lambda: router.offline
         self.trainer = Trainer(memory, router, tools)
@@ -901,6 +901,15 @@ class Agent:
                 return ""
             calls.append((name, args if isinstance(args, dict) else {}, result))
         return done_words(*calls[-1], turn.arabic) if whole_order(text, calls) else ""
+
+    def _names(self) -> list[str]:
+        """Names the owner may say, as hints for the model that writes down their speech."""
+        names = [r["name"] for r in self.tools.routines.all()] + (self.study.names() if self.study else [])
+        for fact in self.memory.facts(1000):  # a name in the middle of a sentence, such as "Studies at E-JUST"
+            names += re.findall(r"(?<=[\w,;:] )[A-Z][\w+#.-]*\w|[A-Za-z][\w+#.-]+\w(?=.*[ء-ي])|(?<=[ء-ي] )[A-Za-z][\w+#.-]+\w", fact["text"])
+        names += [a.name for a in self.tools.computer.known_apps] if self.tools.computer else []
+        names += [re.split(r"[\\/]", n)[-1].rsplit(".", 1)[0].replace("_", " ") for n in self.documents.names()] if self.documents else []
+        return [n for n in names if self.redactor.clean(n) == n]
 
     async def _second_look(self, question: str, answer: str, now: str, provider: str) -> str:
         """What is wrong with this answer, or nothing. Another AI looks where there is one, because one rarely sees its own mistakes."""
