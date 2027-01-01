@@ -177,7 +177,7 @@ def test_a_timed_routine_tells_the_owner(world, monkeypatch):
 
 def test_a_job_from_start_to_document(world):
     async def web_search(query, max_results=5):
-        return "Laptop A costs 20,000 https://shop.org/a https://www.shop.org/b https://test.org/a https://a.org/x.pdf"
+        return "Laptop A costs 20,000 https://shop.org/a https://www.shop.org/b https://test.org/a https://a.org/x.pdf https://b.org/film.mp4"
 
     opened = []
 
@@ -199,7 +199,7 @@ def test_a_job_from_start_to_document(world):
     names = {s["function"]["name"] for s in world.bodies[2]["tools"]}
     assert "web_search" in names and not names & {"delete_file", "open_app", "send_email", "click", "start_job", "save_routine", "remember"}
     assert "20,000 pounds" in world.bodies[4]["messages"][-1]["content"]
-    assert opened == ["https://test.org/a", "https://shop.org/a"]  # by code, one for each website
+    assert opened == ["https://test.org/a", "https://shop.org/a", "https://a.org/x.pdf"]  # by code, one for each website
     text = world.told[0]
     assert "Laptop A is best." in text and "Word file: Documents\\9S" in text and "Details\n" not in text
     path = next((world.pc.folders["Documents"] / "9S").glob("*.docx"))

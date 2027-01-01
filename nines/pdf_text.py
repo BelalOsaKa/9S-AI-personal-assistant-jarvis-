@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass
 from itertools import groupby
@@ -28,6 +29,7 @@ _NUMBER = re.compile(rf"%?[{_D}]+(?:[/.,:\u066B\u066C][{_D}]+)*%?")
 _LTR_RUN = re.compile(rf"%?[{_L}0-9](?:{_NOT_ARABIC}*[{_L}0-9])?%?|{_NUMBER.pattern}")
 _RTL_RUN = re.compile(r"[؀-ۿݐ-ݿ](?:[^A-Za-z0-9\n]*[؀-ۿݐ-ݿ])?")
 _SWAP = str.maketrans("()[]{}", ")(][}{")
+_ONE_AT_A_TIME = threading.Lock()  # PDFium crashes the whole program if two threads use it at once
 
 
 @dataclass
@@ -168,14 +170,22 @@ def _page_text(page) -> str:
         textpage.close()
 
 
-def read_pdf(path: Path) -> list[tuple[str, str]]:
-    doc = pdfium.PdfDocument(str(path))
+def read_pdf(source: Path | bytes, enough: int = 0) -> list[tuple[str, str]]:
+    """The text of every page, or of the first ones until there are |enough| letters."""
+    with _ONE_AT_A_TIME:
+        doc = pdfium.PdfDocument(source if isinstance(source, bytes) else str(source))
     try:
         sections = []
         for i in range(len(doc)):
-            page = doc[i]
-            sections.append((f"page {i + 1}", _page_text(page)))
-            page.close()
+            with _ONE_AT_A_TIME:  # for each page, so a question doesn't wait for a whole folder of lectures
+                page = doc[i]
+                try:
+                    sections.append((f"page {i + 1}", _page_text(page)))
+                finally:
+                    page.close()
+            if enough and sum(len(text) for _, text in sections) > enough:
+                break
         return sections
     finally:
-        doc.close()
+        with _ONE_AT_A_TIME:
+            doc.close()

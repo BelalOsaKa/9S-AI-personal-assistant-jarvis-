@@ -183,6 +183,7 @@ class Turn:
     pending: list[Pending] = field(default_factory=list)
     groups: set[str] = field(default_factory=set)  # the tools the AI gets, besides the basic ones (choose.py)
     sources: list[tuple[str, str]] = field(default_factory=list)  # title and link of what it remembered
+    key: object = field(default_factory=object)  # what was done to files for one message is taken back together
 
 
 _PROMISE = re.compile(

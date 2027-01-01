@@ -52,6 +52,16 @@ _OPEN = re.compile(r"(?:open|launch|start|افتح|افتحلي|شغل|شغلي)
 _CLICK = re.compile(r"(?:click|press|tap)(?: on)?(?: the)? (.+?)(?: (?:button|link|tab))?"
                     r"|(?:دوس|اضغط|انقر|كليك)(?: علي)?(?: (?:زر|زرار))? (.+)")
 
+# Said right after 9S changed a file. Then no AI is needed to know what is meant.
+_IT = r"(?:it|that|this|them|those|everything|the (?:file|files|folder|last (?:one|thing|change|order)))"
+_UNDO = re.compile(
+    rf"(?:(?:no|oh|wait|sorry|actually|stop) )*(?:undo(?: {_IT})?|(?:put|bring|take|move|get|give) (?:{_IT} back|back {_IT})|(?:restore|revert) {_IT})"
+    r"(?: (?:where it was|where they were|to where it was|in its place|again|as it was))?"
+    r"|(?:(?:لا|لاء|استني|معلش) )*(?:رجع(?:ه|ها|هم|هولي|هالي|همولي)?|تراجع|(?:الغي|الغيلي) اللي عملته)(?: (?:الملف|الملفات|الفولدر|كل حاجه|اللي عملته|ده|دي|دول))?"
+    r"(?: (?:تاني|مكانه|مكانها|مكانهم|زي ما كان|زي ما كانت|زي ما كانوا|زي الاول|لمكانه|لمكانها|لمكانهم))*")
+# Nothing on this computer can do it. Trying all kinds of tools first only costs time.
+_BEYOND = re.compile(r"(?:call|phone|ring|dial) (?!it\b|this\b|that\b|them\b|the (?:file|folder)\b)\w|(?:اتصل|كلم|رن)(?:لي)? (?:ب|علي|ل|بابا|ماما|ا)|اطلبلي (?:اكل|بيتزا|اوبر|تاكسي)")
+
 # The owner's own words that let 9S work in their windows. Text on a page can never start that.
 _MAY_DRIVE = re.compile(
     r"\b(?:click|double click|press|tap|type|write|fill|scroll|close|select|choose|pick|check|uncheck|tick|switch|turn (?:on|off)"
@@ -64,13 +74,13 @@ _NEEDS_SCREEN = re.compile(r"(?:click|double click|press|tap|scroll|دوس|اض�
 # Orders for the AI: if one of these starts a message and no tool was used, nothing happened.
 _WANTS_ACTION = re.compile(
     r"(?:open|launch|start|close|play|pause|mute|unmute|lock|restart|reboot|shut ?down|turn (?:off|on|up|down)|delete|remove"
-    r"|click|double click|press|tap|type|scroll|move|rename|take a screen ?shot|create a folder|make a folder"
+    r"|click|double click|press|tap|type|scroll|move|rename|undo|restore|take a screen ?shot|create a folder|make a folder"
     r"|افتح(?:لي)?|شغل(?:ي|لي)?|اقفل|وقف|وطي|علي الصوت|ارفع|اكتم|امسح|احذف|انقل|سمي|غير اسم|خد سكرين|صور الشاشه"
-    r"|دوس|اضغط|انقر|كليك|سكرول|اعمل(?:ي|لي)? فولدر|اطفي|دور علي"
+    r"|دوس|اضغط|انقر|كليك|سكرول|اعمل(?:ي|لي)? فولدر|اطفي|دور علي|رجع(?:ه|ها|هم|لي)|استرجع"
     r"|تفتح(?:لي)?|تشغل(?:ي|لي)?|تقفل(?:لي)?|تمسح(?:لي)?|تنقل(?:لي)?|توطي|تعلي الصوت)(?: |$)")
 # Also orders that may need no tool, such as "write me a poem". They only count if the answer says that something was done.
 _ANY_ORDER = re.compile(
-    r"(?:write|create|make|add|put|send|remind|set|save|copy|paste|turn|show me|bring|switch|go to|find|search|look for|order|call|cancel|change"
+    r"(?:write|create|make|add|put|send|remind|set|save|copy|paste|turn|show me|bring|switch|go to|find|search|look for|order|cancel|change"
     r"|اكتب(?:لي)?|ضيف(?:لي)?|حط(?:لي)?|ابعت(?:لي)?|فكرني|اعمل(?:ي|لي)?|احفظ|انسخ|وريني|هات(?:لي)?|روح|ابحث|دور(?:لي)?|الغي|غير|خلي|رتب|نظم|جهز(?:لي)?"
     r"|تكتب(?:لي)?|تضيف(?:لي)?|تحط(?:لي)?|تبعت(?:لي)?|تفكرني|تعمل(?:ي|لي)?|تدور(?:لي)?|تجيب(?:لي)?)(?: |$)")
 _ASKED_NICELY = re.compile(
@@ -79,7 +89,7 @@ _ASKED_NICELY = re.compile(
 _SAYS_DONE = re.compile(
     r"\b(?:done|opened|added|sent|saved|created|moved|deleted|removed|changed|scheduled|copied|turned (?:on|off)|right away|at once|on it|i (?:will|ll|shall) (?:do|see to)|(?:is|are) (?:now )?(?:open|ready|in place|closed|muted|running|playing)|(?:been )?(?:taken care of|seen to|attended to)|consider it|as you wish|very good sir)\b"
     r"|(?<!\w)(?:تم|حاضر|تحت امر|من عيني|خلصت|فتحت|ضفت|بعت|حفظت|عملت|نقلت|مسحت|غيرت|شغلت|قفلت|كتبت|اتعمل|اتبعت|اتحفظ|ه?(?:فتح|ضيف|بعت|عمل)لك)\w*")
-ACTIONS = {"open_app", "open_website", "set_volume", "control_media", "take_screenshot", "computer_power", "open_file",
+ACTIONS = {"undo", "open_app", "open_website", "set_volume", "control_media", "take_screenshot", "computer_power", "open_file",
            "create_folder", "move_file", "delete_file", "click", "type_text", "press_key", "scroll", "close_window",
            "use_window", "run_routine", "save_routine", "start_job", "write_document", "study_topic"}
 
@@ -90,10 +100,13 @@ def _plain(text: str) -> str:
     return re.sub(_POLITE, "", text)
 
 
-def simple_order(text: str, computer: Computer, on_screen: Callable[[str], bool] | None = None) -> tuple[str, dict] | None:
+def simple_order(text: str, computer: Computer, on_screen: Callable[[str], bool] | None = None,
+                 can_undo: bool = False) -> tuple[str, dict] | None:
     """The tool and arguments, if the whole message is one simple order. |on_screen| tells if there is exactly
-    one thing with that name to click on."""
+    one thing with that name to click on. |can_undo|: the last thing that 9S did was a change to a file."""
     said = _plain(text)
+    if can_undo and _UNDO.fullmatch(said):
+        return "undo", {}
     for pattern, tool, args in _ORDERS:
         if m := re.fullmatch(pattern, said):
             level = next((v for k, v in m.groupdict().items() if v), None)
@@ -129,6 +142,11 @@ def _order(text: str) -> str:
     return said
 
 
+def beyond(text: str) -> bool:
+    """An order that no tool can carry out, such as a phone call."""
+    return _BEYOND.match(_order(text)) is not None
+
+
 def wants_action(text: str) -> bool:
     return _WANTS_ACTION.match(_order(text)) is not None
 
@@ -147,8 +165,8 @@ _CANCEL = _REMOVE + r"|\b(?:cancel|drop)\b|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:الغ�
 _OPENING = r"\b(?:open|launch|start|run|go to|play|show|put on|watch|listen|use|search)\b|(?<!\w)(?:و|ف)?ت?(?:افتح|فتح|شغل|روح|ادخل|وريني|هات|استخدم|دور|ابحث)(?:لي|ي|ه|ها)?(?!\w)"
 _ORDERED = {tool: re.compile(words) for tool, words in {
     "delete_file": _REMOVE,
-    "move_file": r"\b(?:move|rename|put|sort|organi[sz]e|tidy|arrange|archive|transfer|call it|name it|change the name)\b"
-                 r"|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:انقل|نقل|سمي|غير|حط|رتب|نظم|ودي)(?:لي|ه|ها|هم)?(?!\w)",
+    "move_file": r"\b(?:move|rename|put|sort|organi[sz]e|tidy|arrange|archive|transfer|call it|name it|change the name|undo|restore|revert|back)\b"
+                 r"|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:انقل|نقل|سمي|غير|حط|رتب|نظم|ودي|رجع|استرجع)(?:لي|ه|ها|هم)?(?!\w)",
     "change_calendar_event": r"\b(?:move|change|reschedule|postpone|delay|shift|rename|update|edit|make|push|bring|extend|shorten)\b"
                              r"|(?<!\w)(?:و|ف)?(?:ت|ن)?(?:انقل|نقل|غير|عدل|اجل|اخر|قدم|خلي|زود|طول|قصر)(?:لي|ه|ها|هم)?(?!\w)",
     "delete_calendar_event": _CANCEL,
@@ -207,6 +225,13 @@ def answer(tool: str, args: dict, result: str, arabic: bool) -> str:
         return f"الصوت دلوقتي {level[0]}% يا فندم." if arabic else f"The volume is now {level[0]}%, sir."
     if tool == "open_app":
         return f"تفضل حضرتك، فتحت {args['name']}." if arabic else f"{args['name']} is open, sir."
+    if tool == "undo":
+        back = result.count("is there again")
+        if not back:
+            return "شلت الفولدر الجديد يا فندم." if arabic else "The new folder is gone again, sir."
+        if back > 1:
+            return "رجّعت كل حاجة مكانها يا فندم." if arabic else "Everything is back where it was, sir."
+        return "رجّعته مكانه يا فندم." if arabic else "It is back where it was, sir."
     if tool == "take_screenshot":
         return "أخدت صورة للشاشة يا فندم، وحضرتك هتلاقيها في الصور." if arabic else "The screenshot is in your Pictures, sir."
     return "تحت أمرك يا فندم." if arabic else "Very good, sir."

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -162,9 +163,13 @@ class Talk extends ChangeNotifier {
     final turn = ++_turn;
     _woken = misheard = _following = false;
     if (called) _begin();
-    if (store.link != Link.online) return _set(TalkState.quiet, "9S isn't connected yet.");
+    if (store.link != Link.online) {
+      _open = false;
+      return _set(TalkState.quiet, "9S isn't connected yet.");
+    }
     final ok = await port.listen(greet: called);
     if (turn != _turn) return;
+    if (!ok) _open = false;
     _set(ok ? TalkState.listening : TalkState.quiet,
         ok ? '' : "I can't use the microphone. Check Windows Settings → Privacy & security → Microphone.");
   }
@@ -263,16 +268,20 @@ class Talk extends ChangeNotifier {
     }
   }
 
-  static final _quiet = RegExp(r'^\W*(stop|stop (talking|listening)|be quiet|shut up|quiet|اسكت|بس)\W*$', caseSensitive: false, unicode: true);
+  // Not \W: to Dart every Arabic letter is one, and then "بسرعة" would be "stop" too.
+  static final _quiet = RegExp(
+      r'^[^\p{L}\p{N}]*(stop( it| talking| listening| please)?|please stop|be quiet|shut up|quiet|hush|اسكت( شوي[ةه]| خلاص)?|بس|وق[ّ]?ف)[^\p{L}\p{N}]*$',
+      caseSensitive: false,
+      unicode: true);
 
   Future<void> _answer(Uint8List sound) async {
     final turn = ++_turn;
     final openMic = _following;
     _set(TalkState.understanding);
     final String text;
-    final bool named;
+    final bool named, arabic;
     try {
-      (:text, :named) = await store.api.hear(sound, voice: store.settings.speakAnswers ? store.settings.voice : '');
+      (:text, :named, :arabic) = await store.api.hear(sound, voice: store.settings.speakAnswers ? store.settings.voice : '');
     } on Exception catch (e) {
       if (turn != _turn) return;
       final problem = e is ApiException ? e.message : "I couldn't reach 9S.";
@@ -307,7 +316,6 @@ class Talk extends ChangeNotifier {
         _open = _askedBack = false;
         store.onAnswer?.call(text, const ChatReply('', saved: false)); // it bows
         if (!store.settings.speakAnswers) return stop();
-        final arabic = RegExp('[\u0600-\u06ff]').hasMatch(text);
         _set(TalkState.speaking);
         return _speak([SpokenPart(arabic ? 'تحت أمر حضرتك في أي وقت.' : 'Always a pleasure, sir.', arabic: arabic)], turn);
       }
@@ -467,18 +475,35 @@ List<SpokenPart> speakable(String answer) {
         p.link == p.text && p.link != null ? (arabic ? 'اللينك' : 'the link') : p.text
     ].join().replaceAll(RegExp('[\uFE00-\uFE0F]'), '').replaceAll(_symbols, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(words)) continue;
+    void add(String words) {
+      final last = parts.isEmpty ? null : parts.last;
+      if (last != null && last.arabic == arabic) {
+        final pause = RegExp(r'[.!?؟:،,]$').hasMatch(last.text) ? ' ' : '. ';
+        parts.last = SpokenPart('${last.text}$pause$words', arabic: arabic);
+      } else {
+        parts.add(SpokenPart(words, arabic: arabic));
+      }
+    }
+
+    final room = _longest - length;
     length += words.length;
     if (length > _longest) {
-      parts.add(SpokenPart(arabic ? 'والباقي مكتوب على الشاشة.' : 'The rest is on the screen.', arabic: arabic));
+      final start = _beginning(words, room);
+      if (start.isNotEmpty) add(start);
+      add(arabic ? 'والباقي مكتوب على الشاشة.' : 'The rest is on the screen.');
       break;
     }
-    final last = parts.isEmpty ? null : parts.last;
-    if (last != null && last.arabic == arabic) {
-      final pause = RegExp(r'[.!?؟:،,]$').hasMatch(last.text) ? ' ' : '. ';
-      parts.last = SpokenPart('${last.text}$pause$words', arabic: arabic);
-    } else {
-      parts.add(SpokenPart(words, arabic: arabic));
-    }
+    add(words);
   }
   return parts;
+}
+
+/// The whole sentences at the start of [text] that fit in [room] letters. Without any, as many words as fit.
+String _beginning(String text, int room) {
+  if (room < 80) return '';
+  final part = text.substring(0, math.min(room, text.length));
+  final end = part.lastIndexOf(RegExp(r'[.!?؟](?=\s)'));
+  if (end > 40) return part.substring(0, end + 1);
+  final space = part.lastIndexOf(' ');
+  return space > 0 ? part.substring(0, space) : '';
 }

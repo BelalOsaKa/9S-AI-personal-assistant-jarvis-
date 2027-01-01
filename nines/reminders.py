@@ -21,6 +21,34 @@ _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 AR_DAYS = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
 
 
+_MEETS = (r"(?:appointment|interview|meeting|exam|midterm|quiz|flight|train|class|lecture|viva|defen[cs]e)",
+          r"(?:ميعاد|موعد|مقابل[ةه]|انترفيو|[اإ]متحان|كويز|اجتماع|ميتنج|طيار[ةه]|رحل[ةه]|محاضر[ةه]|سكشن|مناقش[ةه])")
+# The owner tells about an appointment, and doesn't say at what time 9S has to speak up.
+_APPOINTMENT = re.compile(
+    rf"\b(?:i have|i['’]ve got|i got|we have|there['’]?s|there is|my|remind me (?:of|about)(?: the| an?)?)(?: [\w-]+){{0,4}}? {_MEETS[0]}\b"
+    r"|\b(?:i have|i['’]ve got)(?: [\w-]+){0,3}? (?:doctor|dentist)\b"
+    rf"|(?<!\w)(?:عندي|عندنا|ورايا|ورانا|معايا|فيه|ليا)(?: \w+){{0,3}}? (?:ال)?{_MEETS[1]}|(?:فكر|ذكر)ني ب(?:ال)?{_MEETS[1]}|(?<!\w)عندي (?:ال)?دكتور", re.I)
+_SAID_WHEN = re.compile(r"\b(?:before|earlier|ahead|remind me (?:\w+ )?(?:at|in|to)|wake me)\b|قبل|(?:فكر|ذكر|نبه|صح)\w* (?:\w+ )?(?:الساع[ةه]|بعد|على الساع[ةه])", re.I)
+_HOUR_WORDS = ("twelve|اتناشر|إتناشر", "one|واحد[ةه]", "two|[اإ]?تنين|اثنين", "three|تلات[ةه]|ثلاث[ةه]", "four|[اأ]ربع[ةه]", "five|خمس[ةه]", "six|ست[ةه]", "seven|سبع[ةه]",
+               "eight|تماني[ةه]|ثماني[ةه]", "nine|تسع[ةه]", "ten|عشر[ةه]", "eleven|حداشر|[اإ]حداشر")
+
+
+def before_appointment(said: str, text: str, when: str, now: datetime) -> tuple[str, str, str]:
+    """A reminder is no use when the appointment has started. So: the reminder's text and its time an hour earlier, and the
+    appointment's own time, which is empty if |said|, the owner's message, isn't about one or says when to remind."""
+    try:
+        start = datetime.strptime(when.strip().replace("T", " ")[:16], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return text, when, ""
+    said = said.translate(_DIGITS)
+    hour = start.hour % 12
+    early = start - timedelta(hours=1)
+    if not _APPOINTMENT.search(said) or _SAID_WHEN.search(said) or early < now.replace(tzinfo=None) + timedelta(minutes=5) or \
+            not re.search(rf"(?<!\d)(?:{hour or 12}|{start.hour})(?!\d)|(?<!\w)(?:{_HOUR_WORDS[hour]})(?!\w)", said, re.I):  # the AI did it already
+        return text, when, ""
+    return text if re.search(r"\d", text) else f"{text} ({start:%H:%M})", f"{early:%Y-%m-%d %H:%M}", f"{start:%H:%M}"
+
+
 def is_arabic(text: str) -> bool:
     return re.search(r"[ؠ-ي]", text) is not None
 

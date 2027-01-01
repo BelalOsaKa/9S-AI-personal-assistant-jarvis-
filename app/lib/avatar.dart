@@ -66,6 +66,7 @@ const _moodOfTool = {
   'read_file': 'reading',
   'create_folder': 'files',
   'move_file': 'files',
+  'undo': 'files',
   'open_file': 'opening',
   'open_app': 'opening',
   'open_website': 'opening',

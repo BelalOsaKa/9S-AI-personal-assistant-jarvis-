@@ -86,7 +86,7 @@ class _ChatPageState extends State<ChatPage> {
         child: CoreView(store, widget.talk,
             light: empty || beside ? 1 : .20, moving: store.settings.moving, onTap: widget.talk.available ? widget.talk.press : null),
       ),
-      if (size.width >= 620 && (empty || beside)) Positioned(right: 34, top: 26, child: HudClock(moving: store.settings.moving)),
+      if (size.width >= 620 && (empty || beside)) Positioned(right: 34, top: 26, child: const HudClock()),
       if (beside) Positioned(left: split, right: 0, bottom: 30, child: _Caption(store, widget.talk)),
       Positioned.fill(right: beside ? size.width - split : 0, child: _conversation(messages)),
     ]);
@@ -389,7 +389,7 @@ class _Empty extends StatelessWidget {
           _Caption(store, talk),
           const SizedBox(height: 8),
           Text(
-            online ? 'How can I help?  ·  أقدر أساعدك في إيه؟' : _waiting(store),
+            online ? 'How may I be of service, sir?  ·  أقدر أخدم حضرتك في إيه؟' : _waiting(store),
             textAlign: TextAlign.center,
             style: const TextStyle(color: Nine.text, fontSize: 15),
           ),

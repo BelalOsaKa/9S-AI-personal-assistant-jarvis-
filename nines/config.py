@@ -85,7 +85,7 @@ def load_settings() -> Settings:
     return Settings(
         providers=providers,
         smart_order=_list("SMART_ORDER", "gemini,openrouter,groq,cerebras,ollama"),
-        fast_order=_list("FAST_ORDER", "groq,cerebras,gemini,openrouter,ollama"),
+        fast_order=_list("FAST_ORDER", "gemini,cerebras,groq,openrouter,ollama"),
         default_mode=mode if mode in ("smart", "fast") else "smart",
         owner_name=_env("OWNER_NAME"),
         timezone=_env("TIMEZONE", "UTC") or "UTC",

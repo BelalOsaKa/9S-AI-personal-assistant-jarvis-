@@ -1,14 +1,16 @@
 """Tests for quick laptop orders: files without an AI, no last question to the AI, and the quickest AI first."""
 
+import asyncio
 import json
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta
 
 import httpx
 import pytest
 from test_computer import FakeComputer
-from test_core import completion, make_settings, run
+from test_core import completion, make_agent, make_settings, run
 from test_safety import call
 
 from nines.agent import Agent
@@ -206,3 +208,66 @@ def test_laptop_orders_ask_the_last_cerebras_model_first():
         await router.aclose()
     run(go())
     assert asked == ["quick", "g", "big"]
+
+
+# ---------- which AI is asked first ----------
+
+def _router(handler, smart=("gemini", "groq", "cerebras"), fast=("gemini", "cerebras", "groq")):
+    models = {"gemini": "best,slow,old-lite,new-lite", "groq": "g", "cerebras": "big,quick", "openrouter": "any"}
+    providers = {n: ProviderSettings(n, f"https://{n}.test/v1", "k", m, True) for n, m in models.items()}
+    return Router(providers, [*smart, "openrouter"], [*fast, "openrouter"], client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+@pytest.mark.parametrize("mode, arabic, order", [
+    ("fast", False, ["new-lite", "quick", "g", "old-lite", "big", "slow", "best", "any"]),
+    ("fast", True, ["new-lite", "old-lite", "quick", "g", "big", "slow", "best", "any"]),  # these write the best Arabic
+    ("laptop", False, ["quick", "new-lite", "g", "old-lite", "big", "slow", "best", "any"]),
+    ("laptop", True, ["new-lite", "old-lite", "quick", "g", "big", "slow", "best", "any"]),
+    ("smart", True, ["best", "new-lite", "slow", "old-lite", "g", "big", "quick", "any"]),
+    ("check", False, ["g", "big", "quick", "best", "new-lite", "slow", "old-lite", "any"]),
+])
+def test_order_of_the_models(mode, arabic, order):
+    asked = []
+
+    def handler(request):
+        asked.append(json.loads(request.content)["model"])
+        return completion("ok") if len(asked) == len(order) else httpx.Response(503)
+
+    async def go():
+        router = _router(handler)
+        await router.chat([{"role": "user", "content": "x"}], mode=mode, arabic=arabic)
+        await router.aclose()
+    run(go())
+    assert asked == order
+
+
+def test_a_slow_company_is_helped_by_another_one():
+    asked = []
+
+    async def handler(request):
+        model = json.loads(request.content)["model"]
+        asked.append(model)
+        await asyncio.sleep(0.02 if model == "g" else 5)
+        return completion(f"from {model}")
+
+    async def go():
+        router = _router(handler)
+        start = time.monotonic()
+        reply = await router.chat([{"role": "user", "content": "x"}], mode="fast", hurry=0.1, arabic=True)
+        await router.aclose()
+        return reply.content, time.monotonic() - start
+    said, seconds = run(go())
+    assert (said, asked) == ("from g", ["new-lite", "quick", "g"]) and seconds < 2  # two are asked to help, each from another company
+
+
+def test_the_arabic_of_the_owner_reaches_the_router(tmp_path):
+    asked = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        asked.append((body["model"], body.get("temperature")))
+        return completion("تمام يا فندم.") if len(asked) in (2, 3) else httpx.Response(503)
+    agent = make_agent(tmp_path, handler)
+    agent.router = _router(handler)
+    run(agent.reply("ازيك عامل ايه", spoken=True))
+    assert [m for m, _ in asked] == ["new-lite", "old-lite"]

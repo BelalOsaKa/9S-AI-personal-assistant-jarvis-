@@ -151,7 +151,7 @@ class Alerts:
             if e["all_day"] or e.get("reminder") or not now <= e["start"] <= now + timedelta(minutes=EVENT_MINUTES):
                 continue
             title = _clean(e["title"])
-            if self._once(f"event {title}", e["start"].isoformat()):
+            if self._once(f"event {title} {e['start'].isoformat()}"):  # two lectures can have the same name
                 minutes = max(1, round((e["start"] - now).total_seconds() / 60))
                 place = f" · {_clean(e['place'])}" if e["place"] else ""
                 out.append(f"📅 «{title}» بعد {minutes} دقيقة يا فندم{place}" if arabic else f"📅 “{title}” starts in {minutes} min, sir{place}")

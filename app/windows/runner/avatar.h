@@ -43,6 +43,8 @@ class Avatar {
   void SetStep(const std::wstring& step) { thought_->SetStep(step); }
   // Loudness of the microphone, 0 to 1.
   void SetLevel(double level) { level_ = level; }
+  // The movement it is making now.
+  const std::string& playing() const { return playing_; }
 
  private:
   struct Picture {

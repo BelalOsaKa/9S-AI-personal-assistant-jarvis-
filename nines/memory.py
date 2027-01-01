@@ -51,13 +51,29 @@ _WORD = re.compile(r"\w+", re.UNICODE)
 _AR_MARKS = re.compile("[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
 
 
+# The same word is written in several ways: أحد and احد, مدرسة and مدرسه. Some PDFs also have look-alikes.
+_LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه", "ی": "ي", "ھ": "ه", "ک": "ك"})
+_PREFIX = re.compile(r"^(?:[وف]?(?:ال|بال|كال|لل))(?=\w{3})")
+_LETTERS_ONLY = re.compile(r"[^\W_]+")
+# They are in nearly every sentence, so they say nothing about what it is about.
+_COMMON = set("the a an is are was were do does did of to in on at for and or my me i you your it this that what when where who how "
+              "about with have has can please tell في من علي عن الي ده دي دا انا انت هو هي ايه ازاي فين امتي مين اللي يا كان هل ما مش عايز قولي".split())
+_SEARCH_VERSION = "2"  # how the words in the search index are written; another number builds it again
+
+
 def normalize(text: str) -> str:
     return _AR_MARKS.sub("", text)
 
 
+def search_words(text: str) -> list[str]:
+    """Words in a simple form, so الفيزياء, فيزياء and والفيزياء all match."""
+    return [_PREFIX.sub("", w) for w in _LETTERS_ONLY.findall(normalize(text).translate(_LETTERS).lower())]
+
+
 def _fts_query(text: str) -> str:
-    words = [w for w in _WORD.findall(normalize(text)) if len(w) > 1][:12]
-    return " OR ".join(f'"{w}"' for w in words)
+    words = list(dict.fromkeys(w for w in search_words(text) if len(w) > 1))
+    words = [w for w in words if w not in _COMMON] or words
+    return " OR ".join(f'"{w}"' for w in words[:24])
 
 
 class Memory:
@@ -66,8 +82,8 @@ class Memory:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        # The search index stores text without Arabic diacritics; the original is kept.
-        self._db.create_function("nines_norm", 1, lambda s: normalize(s or ""), deterministic=True)
+        # The search index stores the words in a simple form; the original text is kept.
+        self._db.create_function("nines_norm", 1, lambda s: " ".join(search_words(s or "")), deterministic=True)
         self._lock = threading.Lock()
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
@@ -77,6 +93,13 @@ class Memory:
                 if name not in columns:
                     self._db.execute(f"ALTER TABLE facts ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
             self._db.commit()
+        with self.transaction() as db:
+            version = db.execute("SELECT value FROM kv WHERE key='search_version'").fetchone()
+            if not version or version["value"] != _SEARCH_VERSION:
+                for table, column in (("messages", "content"), ("facts", "text")):
+                    db.execute(f"INSERT INTO {table}_fts({table}_fts) VALUES ('delete-all')")
+                    db.execute(f"INSERT INTO {table}_fts(rowid, {column}) SELECT id, nines_norm({column}) FROM {table}")
+                db.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('search_version', ?)", (_SEARCH_VERSION,))
 
     @contextmanager
     def transaction(self):

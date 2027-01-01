@@ -190,7 +190,7 @@ def test_set_list_cancel_reminder(tmp_path):
     assert "⏰ اتسجل تذكير #1 · الثلاثاء 2030-01-01 20:00 · مذاكرة فيزيا" in answer.text
     assert "#1" in run(agent.reply("/reminders")).text
     run(agent.reply("الغي التذكير"))
-    assert "No reminders" in run(agent.reply("/reminders")).text
+    assert "مفيش تذكيرات يا فندم" in run(agent.reply("/reminders")).text  # in the language of the chat
 
 
 def test_reminder_still_reported_if_the_ai_fails_afterwards(tmp_path):

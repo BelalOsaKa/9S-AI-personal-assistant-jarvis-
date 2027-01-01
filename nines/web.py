@@ -143,7 +143,7 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
             text, named = await request.app.state.agent.speech.transcribe(bytes(sound))
             if text and voice:
                 request.app.state.agent.voice.warm(voice)
-            return {"text": text, "named": named}
+            return {"text": text, "named": named, "arabic": request.app.state.agent.speaks_arabic(text)}
         except SpeechError as exc:
             raise HTTPException(502, str(exc)) from exc
 

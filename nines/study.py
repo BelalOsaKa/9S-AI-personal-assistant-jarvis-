@@ -304,6 +304,12 @@ class Study:
                          else "The free search engines aren't answering now. I'll try again.")
                 problem = "" if tries < len(RETRY_MINUTES) else str(exc)
                 tries = max(tries, 2)  # not again in two minutes: that is what they don't like
+        except Exception:  # counted like the others, or it would try for ever and use up the free AI limit
+            log.exception("studying failed")
+            tries = max(topic["tries"] + 1, 2)
+            waits = "حصلت مشكلة، هجرّب تاني." if arabic else "Something went wrong. I'll try again."
+            problem = "" if tries < len(RETRY_MINUTES) else ("حصلت مشكلة كذا مرة، والتفاصيل في data\\9s.log." if arabic else
+                                                             "something went wrong several times. The file data\\9s.log says what.")
         finally:
             self.now = ""
         if not ordered:  # what it knows is still good, so try again tomorrow and say nothing
@@ -431,7 +437,7 @@ class Study:
             url = str(r.get("href", "")).split("#")[0]
             site = (urlparse(url).hostname or "").removeprefix("www.")
             if not site or url in known or any(url == o["href"] for o in options) or SKIP_SITES.search(site) \
-                    or url.lower().endswith((".pdf", ".doc", ".docx", ".ppt", ".pptx")) or sites.get(site, 0) >= 2:
+                    or url.lower().endswith((".doc", ".docx", ".ppt", ".pptx")) or sites.get(site, 0) >= 2:
                 continue
             sites[site] = sites.get(site, 0) + 1
             options.append({**r, "href": url, "site": site})

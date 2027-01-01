@@ -410,7 +410,7 @@ def test_claiming_an_action_is_sent_back(tmp_path, pc):
 
 def test_a_stubborn_false_claim_is_exposed(tmp_path, pc):
     agent = agent_with(tmp_path, pc, [completion("Opening it now."), completion("It is open.")])
-    assert "Nothing was done" in run(agent.reply("open my physics report")).text
+    assert "Nothing was done" in run(agent.reply("open my last physics report")).text
     assert pc.did == []
 
 

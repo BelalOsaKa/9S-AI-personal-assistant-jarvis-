@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .memory import normalize
+from .memory import search_words
 from .readers import SUPPORTED, read_file, split_text
 
 log = logging.getLogger("nines.documents")
@@ -44,16 +44,6 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file_id, pos);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(name, body, tokenize='porter unicode61');
 """
-
-_LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه",
-                          "ی": "ي", "ھ": "ه", "ک": "ك"})  # look-alikes found in some PDFs
-_PREFIX = re.compile(r"^(?:[وف]?(?:ال|بال|كال|لل))(?=\w{3})")
-_WORD = re.compile(r"[^\W_]+")
-
-
-def search_words(text: str) -> list[str]:
-    """Words in a simple form, so الفيزياء, فيزياء and والفيزياء all match."""
-    return [_PREFIX.sub("", w) for w in _WORD.findall(normalize(text).translate(_LETTERS).lower())]
 
 
 class Embedder:

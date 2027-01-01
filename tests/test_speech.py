@@ -122,7 +122,7 @@ def test_speech_endpoint(tmp_path):
     agent = make_agent(tmp_path, lambda r: httpx.Response(200, json={"text": "Hey 9S, hello"}))
     with TestClient(create_app(agent.settings, agent=agent, start_telegram=False), base_url="http://localhost",
                     client=("127.0.0.1", 5000)) as client:
-        assert client.post("/api/speech", content=WAV).json() == {"text": "hello", "named": True}
+        assert client.post("/api/speech", content=WAV).json() == {"text": "hello", "named": True, "arabic": False}
         assert client.post("/api/speech", content=b"hello").status_code == 400
         assert client.post("/api/speech", content=WAV + b"\0" * speech.MAX_BYTES).status_code == 413
     with TestClient(create_app(agent.settings, agent=agent, start_telegram=False), base_url="http://localhost",
@@ -136,7 +136,7 @@ def test_talking_uses_the_quick_models(tmp_path, text, spoken, mode):
     agent = make_agent(tmp_path, None)
     used = []
 
-    async def chat(messages, tools=None, mode="smart", spoken=False, hurry=0.0, think=False):
+    async def chat(messages, tools=None, mode="smart", *_):
         used.append(mode)
         return Reply("hi", [], "test", "test")
 

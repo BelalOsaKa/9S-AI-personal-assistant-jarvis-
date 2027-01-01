@@ -25,6 +25,7 @@ class FakeApi extends NinesApi {
   String answer = 'hi there';
   List<String> tools = [];
   Exception? down;
+  bool garbled = false; // it answers in a form the app doesn't know
 
   void add(String role, String text, {String channel = 'web'}) => all.add(Message(
       id: all.length + 1, role: role, text: text, channel: channel, created: DateTime.now().millisecondsSinceEpoch / 1000));
@@ -33,8 +34,11 @@ class FakeApi extends NinesApi {
   Future<List<String>> status() async => down != null ? throw down! : ['gemini'];
 
   @override
-  Future<SyncResult> sync(int after) async =>
-      down != null ? throw down! : SyncResult(since, [for (final m in all) if (m.id > after && m.created > since) m],
+  Future<SyncResult> sync(int after) async => garbled
+      ? throw TypeError()
+      : down != null
+          ? throw down!
+          : SyncResult(since, [for (final m in all) if (m.id > after && m.created > since) m],
           waiting: waiting, last: all.length);
 
   List<String> waiting = [];
@@ -71,6 +75,7 @@ class FakeApi extends NinesApi {
 
   String words = '';
   bool named = true;
+  bool? arabic; // null: as the words are
   int voiceWorks = 99; // how many pieces, before it fails
   final List<String> read = [];
 
@@ -82,8 +87,8 @@ class FakeApi extends NinesApi {
   }
 
   @override
-  Future<({String text, bool named})> hear(Uint8List sound, {String voice = ''}) async =>
-      deaf == null ? (text: words, named: named) : throw deaf!;
+  Future<({String text, bool named, bool arabic})> hear(Uint8List sound, {String voice = ''}) async =>
+      deaf == null ? (text: words, named: named, arabic: arabic ?? RegExp('[\u0600-\u06ff]').hasMatch(words)) : throw deaf!;
   Exception? deaf; // speech can't be understood
 
   @override
@@ -321,6 +326,7 @@ void main() {
       ..save();
     expect(AppSettings.load(file).address, 'https://x.com');
     expect(AppSettings.load(file).lastSeen, 7);
+    expect([for (final f in file.parent.listSync()) f.uri.pathSegments.last], ['settings.json']); // and nothing beside it
     for (final broken in ['{nope', '[]', '{"address": 5}']) {
       file.writeAsStringSync(broken);
       expect(AppSettings.load(file).address, AppSettings.localAddress);
@@ -433,6 +439,16 @@ void main() {
       expect(store.thinking, isFalse);
     });
 
+    test('an answer in an unknown form does not end the connection for ever', () async {
+      await begin();
+      api.garbled = true;
+      store.start();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(store.link, Link.offline);
+      expect(store.problem, contains('newest version'));
+      expect(store.goesOnAsking, isTrue);
+    });
+
     test('a wrong password is not mistaken for being offline', () async {
       api.down = const ApiException(401, 'Wrong or missing password.');
       await begin();
@@ -499,6 +515,10 @@ void main() {
       await settle();
       expect(talk.state, TalkState.quiet);
       expect(port.calls.last, 'speak');
+      api.arabic = false; // the owner's rule: always English, whatever they speak
+      await talk.press();
+      await say('خلاص شكرا');
+      expect(port.said.single.text, 'Always a pleasure, sir.');
     });
 
     test('goes on listening after every order until told that this was all', () async {
@@ -520,6 +540,28 @@ void main() {
       port.event('spoken');
       await settle();
       expect(talk.state, TalkState.quiet);
+    });
+
+    test('only being told to stop ends it, not every order with those letters in it', () async {
+      for (final order in [
+        'ابعت الملف بسرعة',
+        'اشرحلي ببساطة',
+        'افتح الكالكوليتر بس',
+        'اعمل stop للميوزك',
+        'عايز اشتري ملابس',
+        'stop the music in five minutes',
+      ]) {
+        port.event('wake');
+        await say(order);
+        expect(api.received.lastOrNull, order);
+        await talk.stop();
+      }
+      for (final words in ['بس', 'بس!', 'اسكت.', 'Stop!', 'stop talking', 'be quiet']) {
+        port.event('wake');
+        final before = api.received.length;
+        await say(words);
+        expect((talk.state, api.received.length), (TalkState.quiet, before), reason: words);
+      }
     });
 
     test('others talking are ignored, and after a while it stops listening', () async {
@@ -627,8 +669,15 @@ void main() {
 
     test('no microphone, and the setting is not saved as on', () async {
       port.works = false;
-      await talk.listen();
+      await talk.press();
       expect(talk.problem, contains('microphone'));
+      port.works = true;
+      api.named = false; // later something on TV sounds like its name
+      port.event('wake');
+      port.event('heard', Uint8List(4));
+      await settle();
+      expect(port.calls, isNot(contains('go on'))); // no conversation has begun, so it doesn't listen by itself
+      port.works = false;
       await talk.setWakeWord(true);
       expect(store.settings.wakeWord, isFalse);
     });
@@ -640,7 +689,11 @@ void main() {
       expect(read('تمام، هفكرك.\n\n▸ ⏰ اتسجل تذكير #2'), [('تمام، هفكرك.', true)]);
       expect(read('تمام\nOpen https://a.com/x?y=1 now'), [('تمام', true), ('Open the link now', false)]);
       expect(read('Ok.\n\n▸ ⚠️ No reminder was set.').single.$1, 'Ok. No reminder was set.');
-      expect(read('word ' * 400).single.$1, 'The rest is on the screen.');
+      final long = read('${'One two three four five six. ' * 60}The end.').single.$1;
+      expect(long, allOf(startsWith('One two'), endsWith('five six. The rest is on the screen.')));
+      expect(long.length, inInclusiveRange(800, 960));
+      expect(read('كلمة ' * 400).single.$1, allOf(startsWith('كلمة كلمة'), endsWith('كلمة. والباقي مكتوب على الشاشة.')));
+      expect(read('${'word ' * 177}end.\nAnd more words here that do not fit any more.').single.$1, endsWith('end. The rest is on the screen.'));
       expect(read('🎉'), isEmpty);
     });
   });

@@ -1,5 +1,6 @@
 // Shows the character in every mood on a light and dark background and saves pictures of the screen there.
-//   avatar_test <folder with the poses> <folder for the pictures>
+//   avatar_test <folder with the poses> <folder for the pictures> [again]
+// With "again" it only checks that it goes on moving by itself after it was hidden.
 #include <windows.h>
 
 #include <algorithm>
@@ -97,6 +98,16 @@ int wmain(int count, wchar_t** args) {
   place.y = 520;
   place.known = true;
   if (!avatar.Show(args[1], place)) return 4;
+  if (count > 3) {
+    Wait(9000);
+    const std::string first = avatar.playing();
+    avatar.Hide();
+    avatar.Show(args[1], place);
+    Wait(9000);
+    const std::string second = avatar.playing();
+    ::printf("after 9 s: %s, and after hiding, again: %s\n", first.c_str(), second.c_str());
+    return first.rfind("idle-", 0) == 0 && second.rfind("idle-", 0) == 0 ? 0 : 5;
+  }
   int picture = 0;
   const auto shoot = [&](const std::string& name) {
     char number[8];

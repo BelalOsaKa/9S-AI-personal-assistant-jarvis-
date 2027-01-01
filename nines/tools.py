@@ -34,7 +34,8 @@ from .study import Study, speaks_arabic, started
 from .google import Calendar, Gmail, GoogleError, add_event_link
 from .memory import Memory
 from .orders import may_drive, may_look, ordered
-from .reminders import Reminders, is_arabic
+from .quick import when_words
+from .reminders import Reminders, before_appointment, is_arabic
 from .safety import ActionLog, Pending, Redactor, Turn, link_was_seen
 from .screen import Screen
 from .training import TOPICS
@@ -44,6 +45,9 @@ log = logging.getLogger("nines.tools")
 ToolFn = Callable[..., Awaitable[str]]
 
 MAX_PAGE_CHARS = 8000
+MAX_PAGE_BYTES, MAX_PDF_BYTES = 3_000_000, 25_000_000  # never more, or a link to a film would fill the memory
+PAGE_SECONDS = 25.0  # for the whole page
+MOST_COUNTED = 5000  # files in a folder; counting a whole drive would take minutes
 SEARCH_BACKENDS = ("yahoo", "duckduckgo", "startpage", "mojeek", "brave")
 SEARCH_HEDGE = 2.0  # if a search engine hasn't answered by then, ask the next one too
 SEARCH_SECONDS = 8.0  # for the whole search
@@ -79,14 +83,43 @@ def _is_public_host(host: str) -> bool:
     return True
 
 
+def _page_text(body: bytes, charset: str | None) -> tuple[str, str]:
+    """Title and text of a web page. Older Arabic pages often say only in the page itself how their letters are written."""
+    own = re.search(rb"""<meta[^>]{0,200}charset=["']?\s*([\w-]+)""", body[:4096], re.I)
+    html = ""
+    for name in (charset, own and own[1].decode("ascii", "ignore"), "utf-8"):
+        try:
+            if name:
+                html = body.decode(name, "replace")
+                break
+        except LookupError:  # no such character set
+            continue
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript"]):
+        tag.decompose()
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    return title, "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
+
+
+def _pdf_text(body: bytes, longest: int) -> str:
+    from .pdf_text import read_pdf
+    from .readers import clean
+    try:
+        return "\n".join(f"[{where}]\n{words}" for where, text in read_pdf(body, longest) if (words := clean(text)))
+    except RuntimeError:  # damaged, or locked with a password
+        return ""
+
+
 SCREEN_ACTIONS = {"click", "type_text", "press_key", "scroll", "close_window", "use_window"}
 # Their results are the owner's own lists. Needed before nearly every order about files and events.
 NAMES = {"find_files", "list_folder", "calendar_events"}
 # After a web page, an email or a document was read, these ask even if they were ordered: the text may have picked the target,
 # or want to stay in 9S's memory for good.
 CAREFUL = {"delete_file", "move_file", "change_calendar_event", "delete_calendar_event", "forget", "delete_routine", "computer_power"}
+CHANGES_FILES = {"move_file", "delete_file", "create_folder"}  # what "undo" can take back
 REMOVES = {"delete_file", "delete_calendar_event", "forget", "delete_routine"}
 MANY = 20  # files in a folder, before deleting it needs a yes
+UNDO_SECONDS = 600  # after this long, "undo" alone may mean something else
 REMOVED = 5  # things deleted for one message; the next one needs a yes
 LOOK_AGAIN_SECONDS = 300  # a question soon after a look may be about the same screen
 
@@ -98,6 +131,11 @@ class Tool:
     outside: bool = False  # the result comes from web pages or files, so it isn't trusted
     confirm: Callable[..., str | Awaitable[str]] | None = None  # describes the action; the owner must say yes first
     confirm_always: bool = True  # False: ask only if outside text was read for this answer
+
+
+def _count(folder: Path, most: int) -> int:
+    """How many files are in a folder, counting no further than |most|."""
+    return sum(1 for _ in zip(range(most), (p for p in folder.rglob("*") if p.is_file())))
 
 
 def read_news(feed: bytes, count: int) -> list[dict]:
@@ -192,6 +230,7 @@ class Toolbox:
             args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments)
             if not isinstance(args, dict):
                 raise ValueError("arguments must be an object")
+            args = {k: v for k, v in args.items() if v is not None}  # some AIs write null for what they leave out
         except (ValueError, TypeError) as exc:
             return f"Error: bad arguments for {name}: {exc}"
         tool, turn = self._tools[name], self.turn
@@ -203,7 +242,9 @@ class Toolbox:
                 description = ""
                 asks = await self._must_ask(tool, name, args)
                 if asks or name in CAREFUL:
-                    description = tool.confirm(**args)
+                    # On another thread: looking for a folder or counting what is in it can take seconds.
+                    description = tool.confirm(**args) if inspect.iscoroutinefunction(tool.confirm) else \
+                        await asyncio.to_thread(tool.confirm, **args)
                     if inspect.isawaitable(description):
                         description = await description
             except (GoogleError, ComputerError) as exc:
@@ -255,7 +296,7 @@ class Toolbox:
 
     def _is_big(self, path: str) -> bool:
         full = self.computer.plan_delete(path)
-        return full.is_dir() and sum(1 for _ in zip(range(MANY + 1), (p for p in full.rglob("*") if p.is_file()))) > MANY
+        return full.is_dir() and _count(full, MANY + 1) > MANY
 
     async def run_approved(self, action: Pending) -> str:
         """Run an action the owner said yes to."""
@@ -263,6 +304,8 @@ class Toolbox:
 
     async def _call(self, tool: Tool, name: str, args: dict, status: str) -> str:
         self.doing = name
+        if self.computer and name in CHANGES_FILES:
+            self.computer.order = self.turn.key
         try:
             result = await tool.fn(**args)
         except (GoogleError, ComputerError) as exc:
@@ -315,7 +358,8 @@ class Toolbox:
             "set_reminder", "Remind the owner about something later. Give either when or in_minutes. "
             "To change or snooze a reminder, cancel it and set a new one.",
             {"text": {"type": "string", "description": "What to remind about, in the owner's language"},
-             "when": {"type": "string", "description": "The owner's local time, as YYYY-MM-DD HH:MM (24-hour)"},
+             "when": {"type": "string", "description": "The owner's local time, as YYYY-MM-DD HH:MM (24-hour). For an appointment, if they don't "
+                      "say when to remind: one hour before it starts, and its own time goes in the text"},
              "in_minutes": {"type": "number", "description": "Minutes from now, e.g. 30"},
              "repeat": {"type": "string", "enum": ["none", "daily", "weekly"]}},
             ["text"]), self.set_reminder)
@@ -393,8 +437,9 @@ class Toolbox:
         if self.documents is None:
             return
         self.register(_schema(
-            "search_documents", "Search the owner's own files (university, work, notes). Finds passages "
-            "by meaning and by words, in Arabic and English. Returns file name, page and text.",
+            "search_documents", "Search inside the owner's connected folders (university, work, notes). Finds passages "
+            "by meaning and by words, in Arabic and English. Returns file name, page and text."
+            + (" For one file that they name, use read_file." if self.computer else ""),
             {"query": {"type": "string", "description": "What to look for, in a few words or a question"}},
             ["query"]), self.search_documents, outside=True)
         self.register(_schema(
@@ -490,7 +535,10 @@ class Toolbox:
     async def page(self, url: str, longest: int = MAX_PAGE_CHARS) -> tuple[str, str, str] | str:
         """Title, address and text of a public page, or what went wrong."""
         try:
-            return await self._page(url, longest)
+            async with asyncio.timeout(PAGE_SECONDS):
+                return await self._page(url, longest)
+        except TimeoutError:
+            return "Error: the page takes too long to load."
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             return f"Error: the page can't be reached ({type(exc).__name__})."
 
@@ -501,23 +549,34 @@ class Toolbox:
                 return "Error: only http(s) links can be read."
             if not await asyncio.to_thread(_is_public_host, parsed.hostname):
                 return "Error: that address is private or local and can't be read."
-            resp = await self.client.get(url, timeout=20)
-            if resp.is_redirect and "location" in resp.headers:
-                url = str(resp.url.join(resp.headers["location"]))
-                continue
+            async with self.client.stream("GET", url, timeout=20) as resp:
+                if resp.is_redirect and "location" in resp.headers:
+                    url = str(resp.url.join(resp.headers["location"]))
+                    continue
+                if resp.status_code >= 400:
+                    return f"Error: the page returned HTTP {resp.status_code}."
+                kind = resp.headers.get("content-type", "").lower()
+                pdf = "application/pdf" in kind or "octet-stream" in kind and parsed.path.lower().endswith(".pdf")
+                if not pdf and "html" not in kind and "text" not in kind:
+                    return f"Error: not a text page ({kind or 'unknown type'})."
+                body = bytearray()
+                async for part in resp.aiter_bytes():
+                    body += part
+                    if len(body) > (MAX_PDF_BYTES if pdf else MAX_PAGE_BYTES):
+                        if pdf:
+                            return "Error: that PDF is too big to read."
+                        break  # the beginning of a page is enough
+                charset = resp.charset_encoding
             break
         else:
             return "Error: too many redirects."
-        if resp.status_code >= 400:
-            return f"Error: the page returned HTTP {resp.status_code}."
-        ctype = resp.headers.get("content-type", "")
-        if "html" not in ctype and "text" not in ctype:
-            return f"Error: not a text page ({ctype or 'unknown type'})."
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript"]):
-            tag.decompose()
-        title = soup.title.get_text(strip=True) if soup.title else ""
-        text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
+        # On another thread, so 9S can still be talked to while it works through a long one.
+        if pdf:
+            title, text = parsed.path.rsplit("/", 1)[-1], await asyncio.to_thread(_pdf_text, bytes(body), longest)
+            if not text:
+                return "Error: there is no text in that PDF that can be read."
+        else:
+            title, text = await asyncio.to_thread(_page_text, bytes(body), charset)
         if len(text) > longest:
             text = text[:longest] + "\n[...cut...]"
         return title, url.split("#")[0], text
@@ -695,15 +754,22 @@ class Toolbox:
             {"query": {"type": "string", "description": "Words from the name"},
              "folder": {"type": "string", "description": f"Only in here: {', '.join(pc.folders)}, or any "
                         "folder, e.g. D:\\Uni"},
-             "kind": {"type": "string", "enum": list(KINDS)}}, [], pc.find_files, outside=True)
+             "kind": {"type": "string", "enum": list(KINDS)},
+             "biggest": {"type": "boolean", "description": "Without a query: the biggest files, e.g. to free up space"}}, [], pc.find_files, outside=True)
         add("list_folder", "Show what is directly in one folder, or, without a path, the drives and their free space.",
             {"path": {"type": "string", "description": "e.g. D:\\ or Downloads\\Uni"}}, [], pc.list_folder, outside=True)
-        add("read_file", "Read the text of a file anywhere on the owner's computer, to answer about it or summarize it.",
-            {"path": path, "part": {"type": "integer", "description": "For long files, default 1"}}, ["path"],
+        named = {"type": "string", "description": "Its name is enough, e.g. control report. If several have it, the path"}
+        add("read_file", "Read the text of a file anywhere on the owner's computer, to answer about it or summarize it. Use it at once when "
+            "they name a file, without find_files first.",
+            {"path": named, "part": {"type": "integer", "description": "For long files, default 1"}}, ["path"],
             pc.read_file, outside=True)
-        add("open_file", "Open a document, picture, song, video or folder on the owner's computer.",
-            {"path": path}, ["path"], pc.open_file)
+        add("open_file", "Open a document, picture, song, video or folder on the owner's computer, without find_files first.",
+            {"path": named}, ["path"], pc.open_file)
         add("create_folder", "Make a new folder.", {"path": path}, ["path"], pc.create_folder)
+        self.register(_schema(
+            "undo", "Take back what you last did to files: moved, renamed, made or deleted ones go back to how they were. With a name, "
+            "only that file, and it also brings back a file that the owner deleted. Use it for \"undo\", \"put it back\", \"bring it back\".",
+            {"name": {"type": "string", "description": "Empty for the last order"}}, []), self.undo)
         add("move_file", "Move or rename a file or folder.",
             {"path": path, "to_folder": {"type": "string", "description": "Empty to only rename"},
              "new_name": {"type": "string", "description": "Empty to keep the name"}}, ["path"],
@@ -897,6 +963,20 @@ class Toolbox:
             return "Error: that isn't the address of a public website, or there is no internet."
         return await asyncio.to_thread(self.computer.open_link, url)
 
+    async def undo(self, name: str = "") -> str:
+        done = await asyncio.to_thread(self.computer.undo, str(name or ""))
+        for what, path in done:
+            self.turn.receipts.append("↩️ " + (self._say(f"الفولدر الجديد اتشال: «{path}»", f"The new folder is gone: “{path}”") if what == "removed"
+                                                else self._say(f"رجع مكانه: «{path}»", f"Back in its place: “{path}”")))
+        return "Taken back: " + "; ".join(f"{path} {'is gone' if what == 'removed' else 'is there again'}" for what, path in done) + "."
+
+    @property
+    def can_undo(self) -> bool:
+        """The last thing 9S did was a change to a file, a moment ago. So that is what "undo" means."""
+        last = self.log.recent(1)
+        return bool(self.computer and self.computer.changes and last and last[0]["tool"] in CHANGES_FILES
+                    and last[0]["status"] in ("done", "approved") and time.time() - last[0]["created"] < UNDO_SECONDS)
+
     def _confirm_power(self, action: str) -> str:
         if action not in ("sleep", "restart", "shutdown"):  # locking is harmless
             return ""
@@ -914,7 +994,8 @@ class Toolbox:
         full = self.computer.plan_delete(path)
         name = self.computer.short(full)
         if full.is_dir():
-            count = sum(1 for p in full.rglob("*") if p.is_file())
+            count = _count(full, MOST_COUNTED)
+            count = f"{count}+" if count == MOST_COUNTED else count
             return self._say(f"نقل الفولدر «{name}» وكل اللي جواه ({count} ملف) لسلة المهملات",
                              f"Move the folder “{name}” and everything in it ({count} files) to the Recycle Bin")
         return self._say(f"نقل «{name}» لسلة المهملات", f"Move “{name}” to the Recycle Bin")
@@ -946,6 +1027,9 @@ class Toolbox:
 
     async def set_reminder(self, text: str, when: str = "", in_minutes: float | None = None,
                            repeat: str = "") -> str:
+        starts = ""
+        if when and repeat in ("", "none", None) and in_minutes is None:
+            text, when, starts = before_appointment(self.turn.asked, str(text), str(when), datetime.now(self.tz))
         try:
             r = self.reminders.add(text, when, in_minutes, repeat)
         except ValueError as exc:
@@ -965,7 +1049,8 @@ class Toolbox:
                 receipt += " · ⚠️ بس ما اتضافش في الكالندر" if self.turn.arabic else " · ⚠️ but it isn't in your calendar"
         if receipt not in self.turn.receipts:
             self.turn.receipts.append(receipt)
-        return f"Reminder set: {self.reminders.describe(r)}"
+        done = f"Reminder set: {self.reminders.describe(r)}"
+        return f"{done}\nSay its time exactly so: {when_words(done, self.turn.arabic)}." + (f"\nThat is one hour before it starts, at {starts}. Tell them both times." if starts else "")
 
     async def list_reminders(self) -> str:
         return "\n".join(self.reminders.describe(r) for r in self.reminders.active()) or "No reminders."

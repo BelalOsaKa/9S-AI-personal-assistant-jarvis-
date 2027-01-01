@@ -230,7 +230,7 @@ def test_agent_uses_tool_then_answers(tmp_path):
 def test_agent_commands(tmp_path):
     agent = make_agent(tmp_path, lambda r: completion("ok"))
     assert "/fast" in run(agent.reply("/help")).text
-    assert run(agent.reply("/facts")).text == "I haven't saved any facts yet."
+    assert run(agent.reply("/facts")).text == "I haven't noted anything about you yet, sir."
     assert run(agent.reply("/fast hi")).provider == "groq"
 
 

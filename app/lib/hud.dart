@@ -68,9 +68,7 @@ class _FramePainter extends CustomPainter {
 
 /// The time and date, like the corner of a cockpit.
 class HudClock extends StatefulWidget {
-  const HudClock({super.key, this.moving = true});
-
-  final bool moving;
+  const HudClock({super.key});
 
   @override
   State<HudClock> createState() => _HudClockState();
@@ -84,7 +82,7 @@ class _HudClockState extends State<HudClock> {
   @override
   void initState() {
     super.initState();
-    if (widget.moving) _timer = Timer.periodic(const Duration(seconds: 5), (_) => setState(() {}));
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) => setState(() {}));
   }
 
   @override

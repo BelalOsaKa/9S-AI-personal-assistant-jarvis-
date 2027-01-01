@@ -92,6 +92,9 @@ class NinesStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  bool get goesOnAsking => _timer?.isActive ?? false;
+
   Future<void> _tick() async {
     final generation = _generation;
     _timer?.cancel();
@@ -112,6 +115,10 @@ class NinesStore extends ChangeNotifier {
     } on Exception catch (e) {
       if (generation != _generation) return;
       await _unreachable(e);
+    } on Error catch (e) {
+      // An answer in a form this version doesn't know. It must go on asking, or it would stay deaf until a restart.
+      if (generation != _generation) return;
+      _set(Link.offline, "9S answered in a way this app doesn't understand ($e). Install the newest version.");
     }
     if (generation != _generation) return;
     _timer = Timer(link == Link.online ? syncEvery : retryEvery, () => unawaited(_tick()));
@@ -197,7 +204,6 @@ class NinesStore extends ChangeNotifier {
     }
   }
 
-  /// Returns the answer, or null if there is none.
   static final _aboutScreen = RegExp(r'\b(screen|this|that|here|see|look)\b|شاش|قدامي|ده|دي|شايف|شوف|بص', caseSensitive: false);
   static final _screenshot = RegExp(r'screen ?shot|سكرين|صور', caseSensitive: false); // the owner's own pictures show everything
 
@@ -239,6 +245,7 @@ class NinesStore extends ChangeNotifier {
   /// The last answer, for what its words don't say.
   ChatReply? lastReply;
 
+  /// Returns the answer, or null if there is none.
   /// [openMic]: nobody called 9S for this, the microphone only stayed on after its last answer.
   Future<String?> send(String text, {bool spoken = false, bool openMic = false}) async {
     lastReply = null;

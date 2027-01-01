@@ -21,7 +21,7 @@ import time
 import uuid
 from collections import deque
 from ctypes import wintypes
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +45,7 @@ KINDS = {
 SKIP_FOLDERS = {"node_modules", "__pycache__", "appdata", "venv", "$recycle.bin", "system volume information"}
 SEARCH_SECONDS = 6.0  # looking through folders stops then
 NAMES_SECONDS = 30 * 60  # how long the list of all names is good for
+BIG = 20_000_000  # files from this size on are remembered for "what takes up my space?"
 # At the top of a drive: Windows and the installed programs. Changing them breaks things.
 SYSTEM = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information",
           "recovery", "boot", "efi", "documents and settings", "$windows.~bt", "$windows.~ws", "$winreagent", "msocache"}
@@ -71,6 +72,15 @@ class ComputerError(Exception):
 class App:
     name: str
     id: str
+
+
+@dataclass
+class Change:
+    """Something 9S did to a file, so that it can be taken back."""
+    kind: str  # "moved", "created" or "deleted"
+    old: Path  # where it was, or the new folder
+    new: Path | None
+    order: object  # which order of the owner it was for
 
 
 def _words(text: str) -> list[str]:
@@ -106,6 +116,10 @@ def _simple(text: str) -> str:
     return normalize(text).lower().translate(str.maketrans("أإآىة", "ااايه"))
 
 
+def _size(n: int) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{max(n, 1000) / 1000:.0f} KB"
+
+
 @contextmanager
 def _permission():
     try:
@@ -122,6 +136,7 @@ class Computer:
         self.home = Path.home().resolve()
         self._names: list[tuple[str, str, str]] = []  # folder, its names, the same made simple for searching
         self._names_at = 0.0
+        self._big: list[tuple[int, str]] = []  # size and path of the big files, from the same look through the drives
         self._naming = threading.Lock()
         found = folders if folders is not None else known_folders()
         self.folders = {name: p.resolve() for name, p in found.items() if p.is_dir()}
@@ -131,6 +146,8 @@ class Computer:
         self.project = project.resolve()
         self._apps: list[App] = []
         self.seen_box = (0, 0, 1920, 1080)  # the part of the desktop in the last picture
+        self.changes: deque[Change] = deque(maxlen=200)
+        self.order: object = None  # the owner's order that 9S is working on
 
     # ---------- apps and websites ----------
 
@@ -345,15 +362,52 @@ class Computer:
             marks = 0
         if top in SYSTEM or full != drive and marks & 0x4:
             raise ComputerError("Windows or an installed program needs that, so it can be opened but not changed.")
+        if any(full == place or full.is_relative_to(place) for place in self._programs()):
+            raise ComputerError("an installed program or 9S itself needs that, so it can be opened but not changed.")
         if STARTUP in str(full).lower():
             raise ComputerError("Windows starts everything in that folder by itself, so the owner has to do that.")
+
+    def _programs(self) -> tuple[Path, ...]:
+        """Programs that were installed for this user only, and the settings of 9S's own app."""
+        return self.home / "AppData" / "Local" / "Programs", self.home / "AppData" / "Roaming" / "9S"
 
     def _is_project(self, path: Path) -> bool:
         return (path == self.project or path.is_relative_to(self.project)) and \
             not path.is_relative_to(self.project / "documents")
 
-    def find_files(self, query: str = "", folder: str = "", kind: str = "") -> str:
-        wanted = _words(query)
+    def _biggest(self, folder: str, kind: str) -> str:
+        """What takes up the space: the biggest files, in one folder or anywhere."""
+        places, note = self._places(folder) if folder else ([], "")
+        if folder and not places:
+            raise ComputerError(note.strip("\n() ") or f"there is no folder called “{folder}”.")
+        endings = KINDS.get(kind)
+        sizes = {Path(p): size for size, p in self._big if not places or any(Path(p).is_relative_to(t) for t in places)}
+        whole_drive = any(t in self.drives for t in places)
+        if not self._names and (whole_drive or not places):
+            self.learn_names()
+            note += "\n(Not everything was looked through yet. Try again in half a minute.)" if self.drives else ""
+        end = time.monotonic() + SEARCH_SECONDS
+        for top in [] if whole_drive else places or ([] if sizes else self.folders.values()):
+            for here, inside, files in self._walk(top, max(0.1, end - time.monotonic())):
+                inside[:] = [d for d in inside if not self._is_project(Path(here, d))]
+                for name in files:
+                    with suppress(OSError):
+                        sizes[Path(here, name)] = os.path.getsize(os.path.join(here, name))
+        best = []
+        for path, _ in sorted(sizes.items(), key=lambda x: -x[1]):
+            if len(best) == 15:
+                break
+            if not endings or path.suffix.lower() in endings:
+                with suppress(OSError):  # it may be gone since
+                    best.append((path.stat().st_size, path))
+        if not best:
+            return "Nothing found there." + note
+        return "Biggest first:\n" + "\n".join(f"{self.short(p)}  ({_size(size)})" for size, p in sorted(best, reverse=True)) + note
+
+    def find_files(self, query: str = "", folder: str = "", kind: str = "", biggest: bool = False) -> str:
+        if biggest and not _words(query):
+            return self._biggest(folder, kind)
+        wanted = [re.sub(r"^ال(?=\w{3})", "", w) for w in _words(query)]  # it is looked for inside the words of a name
         endings = KINDS.get(kind)
         end = time.monotonic() + SEARCH_SECONDS
         found: dict[Path, tuple[int, float, bool]] = {}
@@ -465,6 +519,7 @@ class Computer:
     def _learn_names(self) -> None:
         try:
             names: list[tuple[str, str, str]] = []
+            big: list[tuple[int, str]] = []
             drives = self.drives
             waiting = deque(str(d) for d in drives)
             tops = set(waiting)
@@ -476,9 +531,11 @@ class Computer:
                         for entry in entries:
                             low = entry.name.lower()
                             if (low.startswith((".", "~$")) or low in SKIP_FOLDERS or here in tops and low in SYSTEM
-                                    or entry.stat(follow_symlinks=False).st_file_attributes & (HIDDEN | 0x400)
+                                    or (info := entry.stat(follow_symlinks=False)).st_file_attributes & (HIDDEN | 0x400)
                                     and not self._in_cloud(entry)):
                                 continue
+                            if info.st_size >= BIG and not info.st_file_attributes & 0x1400:  # not those that are only in the cloud
+                                big.append((info.st_size, entry.path))
                             if entry.is_dir(follow_symlinks=False):
                                 if self._is_project(Path(entry.path)):
                                     continue
@@ -491,7 +548,7 @@ class Computer:
                     names.append((here, text, _simple(text)))
                 if len(names) % 200 == 0:
                     time.sleep(0.002)  # let the rest of 9S work
-            self._names, self._names_at = names, time.monotonic()
+            self._names, self._names_at, self._big = names, time.monotonic(), sorted(big, reverse=True)
         finally:
             self._naming.release()
 
@@ -574,8 +631,32 @@ class Computer:
         more = f"\n(and {len(entries) - 100} more: use find_files)" if len(entries) > 100 else ""
         return f"{self.short(full)}: {folders} folders, {len(entries) - folders} files\n" + "\n".join(lines) + more
 
+    def _meant(self, path: str) -> Path:
+        """The file at this path, or the only one with that name: the owner says a name, not a path."""
+        try:
+            return self.resolve(path, change=False)
+        except ComputerError:
+            name = re.split(r"[\\/]+", str(path).strip().strip('"'))[-1]
+            stem = name[:-len(end)] if (end := Path(name).suffix) and re.fullmatch(r"\.\w{2,5}", end) else name
+            if re.match(r"\s*[\\/]{2}", str(path)) or not _words(stem):
+                raise
+            parent = str(path).strip().strip('"')[:-len(name)].rstrip("\\/")
+            inside = ""
+            with suppress(ComputerError):
+                inside = parent if parent and self.resolve(parent, change=False).is_dir() else ""
+            lines = self.find_files(stem, inside).removeprefix("Not in that folder, but elsewhere:\n").split("\n")
+            hits = [m[1] for line in lines[1:] if (m := re.fullmatch(r"(.+?)\\?  \(\d{4}-\d\d-\d\d \d\d:\d\d\)", line))]
+            if lines[0] != "Newest first:" or not hits:
+                raise
+            exact = [h for h in hits if _words(Path(h).name) in (_words(name), _words(stem)) or _words(Path(h).stem) == _words(stem)]
+            best = exact if len(exact) == 1 else hits
+            if len(best) > 1:
+                raise ComputerError(f"several files have that name, newest first: {', '.join(best[:6])}. Give the whole path of the one they "
+                                    "mean, or ask.") from None
+            return self.resolve(best[0], change=False)
+
     def read_file(self, path: str, part: int = 1) -> str:
-        full = self.resolve(path, change=False)
+        full = self._meant(path)
         root = next((d for d in [*self.drives, *self.folders.values()] if full.is_relative_to(d)), full.parent)
         inside = full.relative_to(root).parts
         if self._is_project(full) or any(p.startswith(".") or p.lower() == "appdata" for p in inside):
@@ -594,7 +675,7 @@ class Computer:
         return f"{self.short(full)} (part {part} of {total})\n\n{text[(part - 1) * READ_CHARS: part * READ_CHARS]}"
 
     def open_file(self, path: str) -> str:
-        full = self.resolve(path, change=False)
+        full = self._meant(path)
         if full.is_dir() or full.suffix.lower() in SAFE_TO_OPEN:
             self._start(str(full))
             return f"Opened {self.short(full)}."
@@ -613,6 +694,7 @@ class Computer:
             raise ComputerError(f"{self.short(full)} already exists.")
         with _permission():
             full.mkdir(parents=True)
+        self._changed("created", full)
         return f"Created {self.short(full)}."
 
     def plan_move(self, path: str, to_folder: str = "", new_name: str = "") -> tuple[Path, Path]:
@@ -645,6 +727,7 @@ class Computer:
                 if sum(p.stat().st_size for p in files) > shutil.disk_usage(target.parent).free - 500_000_000:
                     raise ComputerError(f"there isn't enough room on {target.drive}")
                 shutil.move(source, target)
+        self._changed("moved", source, target)
         return f"Moved to {self.short(target)}."
 
     def plan_delete(self, path: str) -> Path:
@@ -655,7 +738,94 @@ class Computer:
         self._recycle(full)
         if full.exists():
             raise ComputerError(f"{self.short(full)} was not deleted. It may be open in another app.")
+        self._changed("deleted", full)
         return f"Moved {self.short(full)} to the Recycle Bin."
+
+    # ---------- taking it back ----------
+
+    def _changed(self, kind: str, old: Path, new: Path | None = None) -> None:
+        self.changes.append(Change(kind, old, new, self.order))
+        self._note_name(new or old)
+
+    def _note_name(self, path: Path) -> None:
+        """So that it is found by its new name before all drives are looked through again."""
+        if self._names and path.exists():
+            self._names.append((str(path.parent), path.name, _simple(path.name)))
+
+    def undo(self, name: str = "") -> list[tuple[str, str]]:
+        """Takes back everything from the last order that changed files, or only the last change to a file with
+        this name. A file with that name can also come back from the Recycle Bin if 9S didn't delete it.
+        Returns what became of each: "back", "restored" or "removed", and its path."""
+        wanted = _words(re.split(r"[\\/]+", str(name or ""))[-1])
+        fits = [c for c in self.changes if all(w in _words(c.old.name) + _words(c.new.name if c.new else "") for w in wanted)]
+        if not fits:
+            old = max(((when, where) for when, where, _, _ in self._bin() if all(w in _words(where.name) for w in wanted)), default=None) \
+                if wanted else None
+            if not old:
+                raise ComputerError(f"there is nothing called “{name}” to bring back." if wanted else
+                                    "nothing was moved, renamed or deleted by you since you started. Ask for the name of the file.")
+            return [self._restore(old[1])]
+        last = fits[-1]
+        out: list[tuple[str, str]] = []
+        for change in [last] if wanted else [c for c in reversed(fits) if c.order is last.order]:
+            try:
+                out.append(self._take_back(change))
+            except ComputerError as exc:
+                if not out:
+                    raise
+                raise ComputerError(f"only a part could be taken back ({', '.join(path for _, path in out)}), because {exc}") from exc
+            self.changes.remove(change)
+        return out
+
+    def _take_back(self, change: Change) -> tuple[str, str]:
+        if change.kind == "deleted":
+            return self._restore(change.old)
+        here = self.resolve(str(change.new or change.old), exists=False)
+        if not here.exists():
+            raise ComputerError(f"{self.short(here)} isn't there any more.")
+        if change.kind == "created":
+            try:
+                here.rmdir()
+            except OSError as exc:
+                raise ComputerError(f"there is something in {self.short(here)} by now, so it stays.") from exc
+            return "removed", self.short(here)
+        self._free(change.old)
+        with _permission():
+            change.old.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(here, change.old)
+        self._note_name(change.old)
+        return "back", self.short(change.old)
+
+    def _free(self, path: Path) -> None:
+        self.resolve(str(path), exists=False)  # the same places are off limits as for any change
+        if path.exists():
+            raise ComputerError(f"there is another {self.short(path)} by now.")
+
+    def _restore(self, old: Path) -> tuple[str, str]:
+        found = max((entry for entry in self._bin() if entry[1] == old), default=None)
+        if not found:
+            raise ComputerError(f"{self.short(old)} isn't in the Recycle Bin any more.")
+        self._free(old)
+        with _permission():
+            old.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(found[2], old)
+        with suppress(OSError):
+            found[3].unlink()
+        self._note_name(old)
+        return "restored", self.short(old)
+
+    def _bin(self):
+        """What is in the owner's Recycle Bin: when it was deleted, where it was, where it is now, and Windows' note about it."""
+        for drive in self.drives or {Path(p.anchor) for p in self.folders.values()}:
+            for note in (drive / "$Recycle.Bin").glob("S-1-5-*/$I*"):
+                try:
+                    data = note.read_bytes()
+                except OSError:
+                    continue
+                old = data[28 if data[:1] == b"\x02" else 24:].decode("utf-16-le", "replace").split("\0")[0]
+                kept = note.with_name("$R" + note.name[2:])
+                if old and kept.exists():
+                    yield int.from_bytes(data[16:24], "little"), Path(old), kept, note
 
     def _movable(self, path: str) -> Path:
         full = self.resolve(path)
@@ -663,6 +833,8 @@ class Computer:
             raise ComputerError("that is one of the main folders, so it stays where it is.")
         if self.project.is_relative_to(full):
             raise ComputerError("9S itself is inside that folder, so it stays where it is.")
+        if any(place.is_relative_to(full) for place in self._programs()):
+            raise ComputerError("installed programs are inside that folder, so it stays where it is.")
         return full
 
     @staticmethod

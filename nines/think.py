@@ -59,6 +59,8 @@ def disputes(text: str) -> bool:
     said = _plain(text)
     if said in ("no", "nope", "لا", "لاء") or re.match(r"(?:no|لا) (?:thanks|thank you|need|problem|worries|شكرا|خلاص|مش عايز)", said):
         return False
+    if re.search(r"\b(?:i meant?|i said|i asked|instead|the other(?: one)?|another one)\b|(?<!\w)(?:قصدي|اقصد|انا قلت|التاني|التانيه|غيره|غيرها)(?!\w)", said):
+        return False  # it did the wrong thing, which needs no second thoughts about what is true
     order = re.sub(r"^(?:no|nope|لا|لاء) ", "", said)  # "no, open the other one"
     return _DISPUTE.search(said) is not None and not (is_order(order) and not re.match(r"(?:check|think|راجع|فكر|احسب)", order))
 

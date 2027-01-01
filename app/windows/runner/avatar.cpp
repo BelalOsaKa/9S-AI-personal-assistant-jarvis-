@@ -165,6 +165,9 @@ bool Avatar::Show(const std::wstring& folder, const Place& place) {
   KeepOnScreen();
   started_ = ::GetTickCount64();
   time_ = 0;
+  // All of these count from here. Otherwise it would stand still after it was hidden, for as long as it had been there before.
+  next_check_ = idle_since_ = act_since_ = 0;
+  next_act_ = 8;
   Turn(poses_["hello"].empty() ? mood_ : "hello");
   play_until_ = 2.2;
   Paint();

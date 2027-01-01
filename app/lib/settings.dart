@@ -57,7 +57,8 @@ class AppSettings {
   void save() {
     try {
       _file.parent.createSync(recursive: true);
-      _file.writeAsStringSync(jsonEncode({
+      // Beside the old file first. If the laptop goes out in the middle of this, the old settings are still whole.
+      final fresh = File('${_file.path}.new')..writeAsStringSync(jsonEncode({
         'address': address,
         'password': password,
         'brainFolder': brainFolder,
@@ -72,7 +73,8 @@ class AppSettings {
         'avatarSize': avatarSize,
         'moving': moving,
         'lastSeen': lastSeen,
-      }));
+      }), flush: true);
+      fresh.renameSync(_file.path);
     } on FileSystemException catch (_) {
       // The app still works, it just forgets these settings.
     }

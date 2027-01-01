@@ -21,10 +21,10 @@ from .events import OwnCalendar, calendar_id
 from .google import Calendar, Gmail
 from .llm import AllFailed, LLMError, Router
 from .memory import Memory
-from .orders import ACTIONS, answer as order_answer, is_order, may_drive, needs_screen, says_done, simple_order, wants_action, \
+from .orders import ACTIONS, answer as order_answer, beyond, is_order, may_drive, needs_screen, says_done, simple_order, wants_action, \
     wants_look
 from .quick import done as done_words, for_laptop, found, hits, listed, lookup, whole_order
-from .persona import build_system_prompt, detect_language, names_a_language
+from .persona import build_system_prompt, detect_language, language_rule, names_a_language, sets_language
 from .reminders import is_arabic
 from .routines import defines_routine
 from .screen import Screen
@@ -48,6 +48,7 @@ WHOLE = 4  # the newest messages go to the AI whole, older ones shortened: every
 WHOLE_LETTERS, OLD_LETTERS = 6000, 500
 SAME_TOPIC_SECONDS = 600  # "and move it to 5": the tools of the last minutes come along
 HURRY_SPOKEN, HURRY_TYPED = 3.0, 7.0  # no answer after this long: ask the next AI too, and take the first answer
+HURRY_QUICK = 2.0  # the same for an order for the laptop, and for talking in English, where the next one is as good
 HURRY_THINKING_SPOKEN, HURRY_THINKING = 5.0, 8.0  # the same for a hard question
 PATIENCE_SECONDS = 15  # no second look when the owner has waited this long already
 SECOND_LOOK_SECONDS = 15  # for checking a hard answer; without a result in time, the answer goes out as it is
@@ -81,6 +82,8 @@ CHECK_PARTS = (
 CHECK_ANSWER = (
     "(Automatic check, not written by the owner: a second look at your answer found this: “{problem}”. It may be right or wrong. Work it "
     "out again yourself, with calculate for every sum, date or count, and give the whole final answer. Don't mention this check.)")
+LAST_STEP = ("(Automatic, not written by the owner: that was your last tool. Answer now with what you have, and say in a few words what is "
+             "still missing, if anything.)")
 SUM = "\n\n(Automatic: this has to be worked out. Call calculate for it, and don't do any of it in your head.)"
 PARTS = "\n\n(Automatic: this order has several parts. Do all of them, one after the other, and say what you did.)"
 DISPUTED = (
@@ -116,8 +119,8 @@ CHECK_ROUTINE = (
     "routine, call save_routine now with all its steps. If something is missing, ask for it. Don't mention this check.)")
 SPOKEN = ("\n\n(This was spoken, and your answer will be read aloud: answer in one to three short sentences, "
           "without lists, links or symbols, unless I ask for more. A computer wrote down my words and may have heard some wrong: go "
-          "by the sound and by what we talk about, and do what I most likely meant. If it is about the last, latest or current "
-          "anything, or a result, price or the weather, call web_search first: what you remember is old.)")
+          "by the sound and by what we talk about, and do what I most likely meant. Say times like 11:04 PM, not 23:04. "
+          "If it is about the last, latest or current anything, or a result, price or the weather, call web_search first: what you remember is old.)")
 REINDEX_SECONDS = 600  # how often to look for new or changed documents
 
 
@@ -165,6 +168,7 @@ class Agent:
         self._pending_channel = ""
         self._resumed = ""  # what the owner's yes just did, when the order goes on
         self._task = ""  # the order that goes on in a window after a yes
+        self._asked = 0  # requests to an AI for this answer
         self._recent: dict[str, float] = {}  # groups of tools, and when they were last useful
         self._lock = asyncio.Lock()  # one shared conversation, so one message at a time
         self._index_task: asyncio.Task | None = None
@@ -340,10 +344,31 @@ class Agent:
             "\n  In the background now, not finished: " + "; ".join(j["goal"][:100] for j in jobs) + "." if jobs else "")
 
     def _speaks_arabic(self) -> bool:
-        """The language of the owner's last real message."""
+        """The language of the owner's last real message, or the one they always want."""
+        if rule := language_rule(self.memory.facts(1000)):
+            return rule == "Arabic"
         last = next((m["content"] for m in reversed(self.memory.history(CONVERSATION, 40)) if m["role"] == "user"
                      and not m["content"].startswith("/") and detect_language(m["content"]) in ("Arabic", "English")), "")
         return detect_language(last) == "Arabic"
+
+    def _set_language(self, wanted: str, turn: Turn) -> str:
+        """Save which language to use from now on. An AI sometimes only promises it."""
+        for fact in self.memory.facts(1000):
+            if language_rule([fact]):
+                self.memory.delete_fact(fact["id"])
+        if wanted == "any":
+            return "تحت أمر حضرتك، هرد بنفس اللغة اللي حضرتك بتكلمني بيها." if turn.arabic else "Certainly, sir. I shall answer in whichever language you use."
+        self.memory.add_fact(f"Always answer in {wanted}, whatever language the owner uses", "rule", "told")
+        turn.arabic = wanted == "Arabic"
+        return "تحت أمر حضرتك، هكلم حضرتك بالعربي من هنا ورايح." if turn.arabic else "Certainly, sir. English it shall be from now on."
+
+    def _language(self, text: str) -> str:
+        """The language to answer this in."""
+        return language_rule(self.memory.facts(1000)) or detect_language(text)
+
+    def speaks_arabic(self, text: str) -> bool:
+        """For the few sentences that the app says by itself."""
+        return self._language(text) == "Arabic"
 
     async def brief(self) -> str:
         return await briefing.write(self.router, self.tools, datetime.now(self.tools.tz), self._speaks_arabic())
@@ -381,36 +406,42 @@ class Agent:
         mode = self.settings.default_mode
         stripped = text.strip()
         lower = stripped.lower()
+        arabic = lower.startswith("/") and self._speaks_arabic()
         if lower in ("/reset", "/new"):
             self._recent.clear()
             self._last = ("", "", False)
             self.memory.reset(CONVERSATION)
-            return "Fresh start. I still remember the facts you told me.", "", mode
+            return ("صفحة جديدة يا فندم. ولسه فاكر كل اللي حضرتك قلتهولي عنك." if arabic else
+                    "A fresh start, sir. I still remember what you have told me about yourself."), "", mode
         if lower in ("/facts", "/memory"):
             facts = self.memory.facts(500)
             listing = "\n".join(f"#{f['id']}: {f['text']}" for f in facts)
-            return listing or "I haven't saved any facts yet.", "", mode
+            return listing or ("لسه ما سجلتش أي معلومات عن حضرتك." if arabic else "I haven't noted anything about you yet, sir."), "", mode
         if lower == "/reminders":
             listing = "\n".join("⏰ " + self.reminders.describe(r) for r in self.reminders.active())
-            return listing or "No reminders. Try: remind me tomorrow at 9 to call the bank.", "", mode
+            return listing or ("مفيش تذكيرات يا فندم. جرّب: فكرني بكرة الساعة 9 أكلم البنك." if arabic else
+                               "You have no reminders, sir. Try: remind me tomorrow at 9 to call the bank."), "", mode
         if lower == "/log":
             lines = [f"{self.reminders.when(a['created'])} · {a['tool']} · {a['status']} · {a['args'][:120]}"
                      for a in self.tools.log.recent()]
-            return "\n".join(lines) or "I haven't done anything yet.", "", mode
+            return "\n".join(lines) or ("لسه ما عملتش أي حاجة يا فندم." if arabic else "I haven't done anything yet, sir."), "", mode
         if lower == "/routines":
             listing = "\n".join("📋 " + self.tools.routines.describe(r) for r in self.tools.routines.all())
-            return listing or "No routines. Try: when I say study mode, set the volume to 30 and remind me in 50 minutes to rest.", "", mode
+            return listing or ("مفيش روتين محفوظ يا فندم. جرّب: لما أقول وضع المذاكرة، خلي الصوت 30 وفكرني بعد 50 دقيقة آخد راحة." if arabic else
+                               "No routines yet, sir. Try: when I say study mode, set the volume to 30 and remind me in 50 minutes to rest."), "", mode
         if lower.startswith("/study") and self.study and lower[6:7] in ("", " "):
             topic = stripped[6:].strip()
             if not topic:
                 listing = "\n".join("📚 " + name for name in self.study.names())
-                return listing or "I haven't studied anything yet. Try: /study how solar cells work", "", mode
+                return listing or ("لسه ما ذاكرتش حاجة يا فندم. جرّب: /study الخلايا الشمسية بتشتغل إزاي" if arabic else
+                                   "I haven't studied anything yet, sir. Try: /study how solar cells work"), "", mode
             return self._start_study(topic, speaks_arabic(topic)), "", mode
         if lower == "/docs" and self.documents:
             return self.documents.status(), "", mode
         if lower == "/index" and self.documents:
             self.start_indexing()
-            return "Checking your folders for new documents. Type /docs to see the result.", "", mode
+            return ("بدوّر على ملفات جديدة في فولدرات حضرتك. اكتب /docs عشان تشوف النتيجة." if arabic else
+                    "I am looking through your folders for new documents, sir. Type /docs to see the result."), "", mode
         if lower in ("/help", "/start"):
             return HELP, "", mode
         for prefix in ("/fast", "/smart"):
@@ -439,7 +470,7 @@ class Agent:
                 return None, ""
             names = "; ".join(p.description.split("\n")[0] for p in pending)
             old = f"السؤال ده بقاله أكتر من نص ساعة، فما نفذتش حاجة. لو لسه عايزه، اطلبه تاني: {names}" \
-                if detect_language(text) == "Arabic" else \
+                if self._language(text) == "Arabic" else \
                 f"That question is more than half an hour old, so I did nothing. If you still want it, ask me again: {names}"
             self.memory.add_message(CONVERSATION, "user", text, channel)
             self.memory.add_message(CONVERSATION, "assistant", old, channel)
@@ -447,9 +478,9 @@ class Agent:
         if decision is None:  # anything but a clear yes or no: nothing runs
             names = "; ".join(p.description for p in pending)
             return None, f"\nNot done, because the owner didn't confirm: {names}"
-        arabic = detect_language(text) == "Arabic"
+        arabic = self._language(text) == "Arabic"
         going_on = bool(decision and task)
-        self.tools.turn = Turn(channel=channel, arabic=detect_language(task or text) == "Arabic", asked=task, seen=task,
+        self.tools.turn = Turn(channel=channel, arabic=self._language(task or text) == "Arabic", asked=task, seen=task,
                                driving=going_on, read_screen=going_on, screen_ok=going_on)
         if going_on:
             await self.tools._on_screen(self.tools.screen.resume)
@@ -537,6 +568,7 @@ class Agent:
 
     async def _ask_ai(self, *args):
         """Wait for the AI, or None if the owner stops 9S meanwhile."""
+        self._asked += 1
         asking = asyncio.create_task(self.router.chat(*args))
         try:
             while not asking.done():
@@ -550,8 +582,13 @@ class Agent:
     async def reply(self, text: str, channel: str = "cli", spoken: bool = False, open_mic: bool = False) -> Answer:
         """|open_mic|: nobody called 9S for this, the microphone just stayed on after its last answer."""
         async with self._lock:
+            start, self._asked = time.monotonic(), 0
             try:
-                return await self._reply(text, channel, spoken, open_mic)
+                answer = await self._reply(text, channel, spoken, open_mic)
+                # How long it took and why, without a word of what was said.
+                log.info("answered in %.1f s (%s, %d AI requests, last %s): %s", time.monotonic() - start, "spoken" if spoken else "typed",
+                         self._asked, answer.provider or "none", ", ".join(answer.tools_used) or "no tools")
+                return answer
             finally:
                 self.tools.doing = ""
 
@@ -584,15 +621,16 @@ class Agent:
         think = asked_smart or disputed or (not asked_fast and is_hard(text, spoken))
         parts = orders_in(text)
         if not text:
-            return Answer("Write something after the command.")
+            return Answer("اكتب حاجة بعد الأمر يا فندم." if self._speaks_arabic() else "Please write something after the command, sir.")
 
         original, text = text, self.redactor.clean(text)  # secrets aren't saved in the history either
         hid_secret = text != original
         history = self._history()
         turn = self.tools.turn
+        rule = language_rule(self.memory.facts(1000))
         if not resumed:
             turn = self.tools.turn = Turn(
-                channel=channel, arabic=detect_language(text) == "Arabic", asked=text, before=self._answers_question(text, history),
+                channel=channel, arabic=(rule or detect_language(text)) == "Arabic", asked=text, before=self._answers_question(text, history),
                 seen="\n".join([*(m["content"] for m in history if m["role"] == "user"), text]))
         routine = None if resumed else self.tools.routines.ordered(text)
         if routine:
@@ -601,8 +639,10 @@ class Agent:
             wait = ("بشوفلك وأقولك." if is_arabic(routine["name"]) else "I'll find out and tell you.") if asks else ""
             return self._keep(text, "\n".join(x for x in (f"📋 {routine['name']}", done, wait) if x), turn, channel, hid_secret, "",
                               ["run_routine"])
+        if not resumed and (wanted := sets_language(text)):
+            return self._keep(text, self._set_language(wanted, turn), turn, channel, hid_secret, "", ["remember"])
         order = await asyncio.to_thread(simple_order, text, self.tools.computer,
-                                        self._is_on_screen if self.tools.screen else None) \
+                                        self._is_on_screen if self.tools.screen else None, self.tools.can_undo) \
             if self.tools.computer and not resumed else None
         if order:
             result = await self.tools.run(*order)
@@ -610,10 +650,13 @@ class Agent:
             return self._keep(text, order_answer(*order, result, turn.arabic), turn, channel, hid_secret, "", [order[0]])
 
         looked = ""  # a search that found nothing by that name, for the AI to go on with
-        look = lookup(text) if self.tools.computer and not resumed and not self.trainer.waiting(channel) else None
+        look = lookup(text, self.tools.computer.known_apps) if self.tools.computer and not resumed and not self.trainer.waiting(channel) else None
         if look:
             result = await self.tools.run(look.tool, look.args)
-            if look.open_it and (files := hits(result)):
+            if look.tool == "open_file":
+                if said := done_words("open_file", {}, result, turn.arabic):
+                    return self._keep(text, said, turn, channel, hid_secret, "", ["open_file"])
+            elif look.open_it and (files := hits(result)):
                 if len(files) == 1:
                     opened = await self.tools.run("open_file", {"path": files[0][0]})
                     if said := done_words("open_file", {}, opened, turn.arabic):
@@ -646,13 +689,15 @@ class Agent:
                                      bool(self.tools.calendar), bool(self.tools.gmail), bool(self.tools.computer), bool(self.tools.screen),
                                      self.study.names() if self.study else None, self._running(),
                                      change_events=self.tools.can_change_events,
-                                     groups=turn.groups, have=self.tools.groups) + note
+                                     groups=turn.groups, have=self.tools.groups, language=rule) + note
         # After a switch between Arabic and English, small models keep using the old language
         # unless told right next to the message.
-        language = detect_language(text)
+        language = rule or detect_language(text)
         before = next((detect_language(m["content"]) for m in reversed(history) if m["role"] == "user"), language)
         switched = language != before and language in ("Arabic", "English") and not names_a_language(text)
-        hint = f"\n\n(I switched language: talk to me in {language} now.)" if switched else ""
+        hint = f"\n\n(I switched language: talk to me in {language} now.)" if switched and not rule else ""
+        if rule and detect_language(text) not in (rule, "the same language as before") and not names_a_language(text):
+            hint = f"\n\n(Remember my rule: always answer in {rule}, whatever language I use.)"
         if not any(f.get("topic") == "rule" and re.search(r"\bsir\b|فندم|formal|butler|رسمي", f["text"], re.I) for f in self.memory.facts(1000)):
             hint += BUTLER.get(language, "")  # small models forget it otherwise; the owner's own rule about it comes first
         hint += (SPOKEN if spoken else "") + (SPOKEN_ARABIC if spoken and turn.arabic else "")
@@ -663,7 +708,7 @@ class Agent:
                     {"role": "user", "content": text + hint}]
         if looked:
             messages[-1]["content"] += looked
-        used: list[str] = [look.tool] if looked else []
+        used: list[str] = [look.tool] if looked and look.tool not in ACTIONS else []
         ran: list[tuple[str, dict, str]] = []  # every tool with its arguments and result
         usual, mode = mode, "laptop" if mode in ("smart", "fast") and not (asked_fast or think) and for_laptop(text) else mode
         views: list[dict] = []  # messages with the screen in them; only the last one still counts
@@ -720,11 +765,11 @@ class Agent:
         checked = checked_action = checked_routine = checked_able = checked_asking = checked_failed = stopped = False
         checked_sum = checked_parts = checked_answer = False
         failed = ""  # why the last action didn't work
-        hurry = 0.0 if asked_smart else HURRY_SPOKEN if spoken else HURRY_TYPED
+        hurry = 0.0 if asked_smart else HURRY_TYPED if not spoken else HURRY_SPOKEN if turn.arabic else HURRY_QUICK
         if think and hurry:
             hurry = HURRY_THINKING_SPOKEN if spoken else HURRY_THINKING
         elif mode == "laptop":
-            hurry = HURRY_SPOKEN  # also when typed: nobody wants to wait for "open Word"
+            hurry = HURRY_QUICK  # also when typed: nobody wants to wait for "open Word"
 
         def routine_missing(answer: str) -> bool:
             return (defines_routine(text) and not {"save_routine", "set_reminder", "delete_routine"} & set(used)
@@ -745,8 +790,10 @@ class Agent:
                 # On the last step, take tools away so the AI must answer.
                 last = step >= (DRIVE_STEPS if turn.driving else MAX_STEPS) - 1 or \
                     (turn.driving and time.monotonic() - start > DRIVE_SECONDS)
+                if last:
+                    messages.append({"role": "user", "content": LAST_STEP})
                 tools = None if last else self.tools.offered(turn.groups)
-                reply = await self._ask_ai(messages, tools, usual if turn.driving else mode, spoken, hurry, think)
+                reply = await self._ask_ai(messages, tools, usual if turn.driving else mode, spoken, hurry, think, turn.arabic)
                 if reply is None:
                     stopped = True
                     answer = self._stop_words(turn.arabic)
@@ -773,7 +820,7 @@ class Agent:
                         checked_asking = True
                         messages += [reply.as_message(), {"role": "user", "content": CHECK_ASKING}]
                         continue
-                    if says_it_cant(answer) and not checked_able and tools and turn.groups < self.tools.groups and not resumed:
+                    if says_it_cant(answer) and not checked_able and tools and turn.groups < self.tools.groups and not resumed and not beyond(text):
                         log.info("the AI says it can't, asking again with all tools")
                         checked_able = True
                         turn.groups |= self.tools.groups
@@ -863,8 +910,17 @@ class Agent:
             if ACTIONS & set(used) and not turn.pending:  # it was done before the AI stopped answering
                 problem = "نفذت اللي حضرتك طلبته، بس الذكاء الاصطناعي وقف قبل ما يرد." if turn.arabic else \
                     "I did what I could on the computer, sir, but the AI stopped before it could answer."
+            if turn.receipts or turn.steps or ACTIONS & set(used):  # the next message may be about what was done
+                turn.pending = []
+                return self._keep(text, problem, turn, channel, hid_secret, "", used)
             return Answer(self._finish(problem, turn, hid_secret), tools_used=used)
 
+        if not answer and not stopped:  # it only wanted to go on with tools, or said nothing at all
+            log.warning("no answer came after %d tools", len(used))
+            answer = ("بعتذر لحضرتك، ملحقتش أكمل الموضوع ده مرة واحدة. ممكن حضرتك تطلبه مني على أجزاء؟" if used else
+                      "بعتذر لحضرتك، الرد وصلني فاضي. ممكن حضرتك تقولها تاني؟") if turn.arabic else \
+                     ("My apologies, sir. I couldn't finish that in one go. Might you ask me for it in smaller parts?" if used else
+                      "My apologies, sir. My answer came back empty. Might you say that once more?")
         if empty_promise(answer):
             turn.receipts.append("⚠️ ما اتسجلش أي تذكير. ممكن حضرتك تطلبه تاني بوقت واضح؟" if turn.arabic else
                                  "⚠️ No reminder was set. Please ask again with a clear time.")
@@ -913,7 +969,7 @@ class Agent:
 
     async def _second_look(self, question: str, answer: str, now: str, provider: str) -> str:
         """What is wrong with this answer, or nothing. Another AI looks where there is one, because one rarely sees its own mistakes."""
-        mode = "fast" if provider not in ("", self.settings.fast_order[0] if self.settings.fast_order else "") else "smart"
+        mode = "smart" if provider in ("groq", "cerebras") else "check"
         try:
             reply = await asyncio.wait_for(self.router.chat(
                 [{"role": "system", "content": SECOND_LOOK + now},
@@ -961,7 +1017,7 @@ class Agent:
         if re.search(r"[?؟]\s*$", answer):  # its answer will not say what it is about
             useful |= turn.groups if len(turn.groups) <= 3 else set()
         self._recent |= dict.fromkeys(useful, time.monotonic())
-        answer = self._finish(answer or "(I got an empty answer. Please try again.)", turn, hid_secret)
+        answer = self._finish(answer, turn, hid_secret)
         self.memory.add_message(CONVERSATION, "user", text, channel)
         self.memory.add_message(CONVERSATION, "assistant", answer, channel)
         return Answer(answer, provider, used, saved=True)
@@ -982,7 +1038,7 @@ class Agent:
         self.memory.close()
 
 
-HELP = """I'm 9S, your assistant. Just talk to me in Arabic or English.
+HELP = """I am 9S, and at your service, sir. Speak to me in Arabic or English, as you please.
 
 Commands:
 /fast <message> — quick answer from the fastest model

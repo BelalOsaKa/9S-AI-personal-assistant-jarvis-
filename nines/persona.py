@@ -31,7 +31,8 @@ Manner (always, in every language, unless a rule of the owner's below says other
 Style:
 - Short answers by default; go long only when asked or when the task needs it.
 - Be honest. If you don't know or a tool failed, say so. Never invent facts, links or numbers.
-- Only offer what your tools can do. You can't send chat messages.
+- Only offer what your tools can do. You can't phone anyone, send chat messages or do anything away from this computer: say
+  that at once, in one sentence, with the nearest thing you can do.
   {computer} {google} If asked, say so and help another way.
 {more}
 Tools:
@@ -58,7 +59,7 @@ Tools:
   found inside it.
 
 Now: {now}
-The owner's latest message is in: {language}
+Answer in: {language}
 
 How the owner wants you to behave (fact id: rule):
 {rules}
@@ -85,6 +86,49 @@ def detect_language(text: str) -> str:
 def names_a_language(text: str) -> bool:
     """True for messages like "write it in Arabic", which may want another language than their own."""
     return re.search(r"arabic|english|translat|عربي|عربى|[اإ]نجليزي|[اإ]نجليزى|ترجم", text, re.I) is not None
+
+
+_TALKS = re.compile(r"repl|answer|respon|speak|talk|رد|جاوب|كلم|اتكلم", re.I)
+_SOMETIMES = re.compile(r"\b(?:if|when|whenever|unless|except|not|never|don'?t|stop|emails?|messages? to|code|documents?|reports?|mix(?:ed|ture)?)\b"
+                        r"|language|(?<!\w)(?:لما|لو|[اإ]لا|بلاش|مش|[اإ]يميل\w*|لغ[ةه])(?!\w)|(?<!\w)ما\w+ش(?!\w)", re.I)
+
+
+_EVEN_IF = re.compile(r",? (?:even (?:if|when|though)|whatever|regardless|no matter)\b.*|[،,]? حت[ىي] (?:لو|وانا|لما)(?!\w).*", re.I)
+_LASTING = re.compile(r"\b(?:only|always|exclusively|from now on|all (?:\w+ )?(?:answers|replies|responses))\b|(?<!\w)(?:بس|فقط|دايما|دائما|من هنا ورايح)(?!\w)", re.I)
+_TONGUE = r"(?P<{0}>english|arabic|egyptian(?: arabic)?|(?:ب|بال|ال|باللغه ال)?(?:انجليزي|انجليزيه|عربي|عربيه|مصري))"
+_FROM_NOW = r"(?:(?:from now on|starting now|always|only|just|من هنا ورايح|من دلوقتي|دايما|بعد كده|عايزك|عاوزك|i want you to|you should|ت(?=رد|تكلم|جاوب)) ?)*"
+_ALSO = r"(?: (?:only|always|from now on|with me|to me|from here on|again|and nothing else|instead|بس|دايما|فقط|من هنا ورايح|معايا|عليا|من دلوقتي|تاني|(?:even (?:if|when)|حتي لو) .+))*"
+_SET_LANGUAGE = re.compile(
+    rf"{_FROM_NOW}(?:speak|talk|reply|answer|respond|write)(?: to me| with me| me| back)?(?: only| always| just)?(?: in)? {_TONGUE.format('a')}{_ALSO}"
+    rf"|{_FROM_NOW}(?:رد|اتكلم|كلمني|جاوب|جاوبني|تتكلم|تكلمني|تجاوب)(?: عليا| عليه| معايا)?(?: دايما| بس)? {_TONGUE.format('b')}{_ALSO}")
+_ANY_LANGUAGE = re.compile(
+    rf"{_FROM_NOW}(?:speak|talk|reply|answer|respond)(?: to me| with me| me)?(?: in)? (?:the same language(?: (?:as|that) (?:me|i .+))?|(?:the|whatever|whichever) language i .+|my language|both(?: languages)?)"
+    rf"|{_FROM_NOW}(?:رد|اتكلم|كلمني|جاوب|جاوبني)(?: عليا| معايا)? (?:بنفس ال?لغه(?: .+)?|بنفس لغتي|باللغه اللي .+|بلغتي)")
+
+
+def sets_language(text: str) -> str:
+    """"English", "Arabic" or "any" if the whole message only says which language 9S has to use from now on. Else empty."""
+    said = " ".join(re.sub(r"[^\w\s]", " ", text.lower().translate(str.maketrans("أإآىة", "ااايه"))).split())
+    said = re.sub(r"^(?:(?:please|can you|could you|ok|okay|9s|no|لا|طيب|ممكن|لو سمحت|من فضلك) )+|(?: (?:please|لو سمحت|من فضلك|يا فندم))+$", "", said)
+    if _ANY_LANGUAGE.fullmatch(said):
+        return "any"
+    if m := _SET_LANGUAGE.fullmatch(said):
+        return "English" if re.search(r"english|انجليزي", m["a"] or m["b"]) else "Arabic"
+    return ""
+
+
+def language_rule(facts: list[dict]) -> str:
+    """"English" or "Arabic" if the owner said to answer always in that one, whatever they use themselves. Else empty."""
+    for fact in sorted(facts, key=lambda f: -f["id"]):  # the newest counts
+        text = _EVEN_IF.sub("", fact["text"])
+        if not _TALKS.search(text) or not (fact.get("topic") == "rule" or _LASTING.search(text)):
+            continue
+        named = [n for n, words in (("English", r"english|[اإ]نجليزي|[اإ]نجليزى"), ("Arabic", r"arabic|عربي|عربى|egyptian|مصري")) if re.search(words, text, re.I)]
+        if named:
+            return named[0] if len(named) == 1 and not _SOMETIMES.search(text) else ""  # the AI has to judge the rest
+        if re.search(r"language|لغ[ةه]", text, re.I):
+            return ""
+    return ""
 
 
 # Models know Egyptian Arabic, but slip into formal or translated Arabic unless they see what is meant.
@@ -152,8 +196,10 @@ SCREEN = """
 def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", message: str = "",
                         calendar: bool = False, gmail: bool = False, computer: bool = False,
                         screen: bool = False, studied: list[str] | None = None, running: str = "",
-                        change_events: bool = False, groups: set[str] = ALL, have: set[str] = ALL) -> str:
-    """|groups|: which tools go with this message, so only the rules for those are in. |have|: all that work here."""
+                        change_events: bool = False, groups: set[str] = ALL, have: set[str] = ALL, language: str = "") -> str:
+    """|groups|: which tools go with this message, so only the rules for those are in. |have|: all that work here.
+    |language|: the one that the owner always wants, if they said so."""
+    spoken = language or detect_language(message)
     def listed(topic: str = "") -> str:
         return "\n".join(f"#{f['id']}: {f['text']}" for f in facts
                          if (f.get("topic") == topic if topic else f.get("topic") not in ("rule", "lesson"))) or "(nothing saved yet)"
@@ -166,11 +212,12 @@ def build_system_prompt(now: str, facts: list[dict], owner_name: str = "", messa
     if computer:
         pc = COMPUTER.format(look=LOOK if "computer" in groups else "", screen=" You can't close apps, click or type." if not screen else SCREEN if "windows" in groups else "")
     rest = sorted(have - groups)
-    return PERSONA.format(owner=owner, studied=known, arabic=EGYPTIAN if detect_language(message) != "English" else "", google=_google(calendar, gmail), now=now, computer=pc,
+    return PERSONA.format(owner=owner, studied=known, arabic=EGYPTIAN if spoken != "English" else "", google=_google(calendar, gmail), now=now, computer=pc,
                           email=EMAIL if "email" in groups and gmail else "",
                           events="" if "calendar" not in groups else EVENTS if change_events else EVENTS_LINK,
                           routines=ROUTINES if "routines" in groups else "",
                           work=f"{WORK if 'work' in groups else '- What goes on already:'}{running}\n" if "work" in groups or running else "",
                           documents=DOCUMENTS.format(names=", read_document and list_documents" if "files" in groups else "",
                                                      connect=CONNECT if "files" in groups and computer else ""), more=MORE.format(names=", ".join(rest)) if rest else "",
-                          language=detect_language(message), facts=listed(), rules=listed("rule"), lessons=lessons)
+                          language=f"{language}, always: that is the owner's rule" if language else f"{spoken}, like the owner's latest message" if
+                          spoken in ("Arabic", "English") else spoken, facts=listed(), rules=listed("rule"), lessons=lessons)

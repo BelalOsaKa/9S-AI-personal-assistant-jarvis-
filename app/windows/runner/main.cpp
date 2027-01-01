@@ -12,10 +12,10 @@ constexpr wchar_t kWindowTitle[] = L"9S";
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Only one 9S at a time: a second start shows the window of the first.
+  // Only one 9S at a time: a second start shows the window of the first. Found by its type too: a folder can be called 9S.
   ::CreateMutexW(nullptr, FALSE, L"Local\\NinesApp");
   if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-    if (HWND first = ::FindWindowW(nullptr, kWindowTitle)) {
+    if (HWND first = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kWindowTitle)) {
       DWORD process = 0;
       ::GetWindowThreadProcessId(first, &process);
       ::AllowSetForegroundWindow(process);

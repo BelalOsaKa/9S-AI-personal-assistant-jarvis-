@@ -154,6 +154,7 @@ Just ask: *"remind me tomorrow at 8 pm to study physics"*, *"فكرني كل ي�
 - The line starting with **▸ ⏰** is written by 9S's code, not by the AI. If it's there, the reminder is saved.
   If it's missing, nothing was set, whatever the AI says. When the AI promises a reminder without setting it, 9S sends it
   back to do so, and warns you if it still didn't.
+- **Appointments:** after "I have the dentist tomorrow at 4, don't let me forget it", it reminds you an hour before, unless you say when.
 - They arrive in the Windows app as notifications, on Telegram, and in the open web page (press **Turn on alerts**).
 - **9S must be running.** If it was off, you get the reminder late, when it starts again.
 - Times use `TIMEZONE` in `.env`.
@@ -337,7 +338,7 @@ Say "study how solar cells work" or "ذاكر موضوع مرشح كالمان",
 - **Searching:** the free search engines sometimes refuse automatic searches for some hours, and then 9S tries again later.
   A free [Tavily](https://app.tavily.com) key (1,000 searches a month, no card) avoids that: put it in `.env` as
   `TAVILY_API_KEY=...` and restart 9S. The search words then go to Tavily.
-- It can't read videos, PDFs on websites, or pages that need a login. Some sites, such as Wikipedia, may refuse 9S.
+- It reads web pages and PDFs, but no videos, scanned PDFs, or pages that need a login. Some sites, such as Wikipedia, may refuse 9S.
 
 ## Routines, longer work and warnings
 
@@ -374,6 +375,9 @@ day.
 tell it, such as "say sir less often": it saves that as a rule, which you can delete on the Memory page. The manner itself
 is in `nines/persona.py`.
 
+It answers in the language you use. To keep it to one, say "always answer in English" or "رد عليا بالعربي دايماً"; "answer in the
+language I use" ends that.
+
 In the Windows app, press **Ctrl+Alt+9** anywhere, or the microphone in the chat, and talk in Arabic or English.
 It says "Yes, sir" when you call it or click it, and then listens (only a beep if **Read answers aloud** is off).
 9S notices when you stop, also over a fan or quiet music, and answers out loud. Press the shortcut again to interrupt it, or
@@ -400,7 +404,8 @@ Then wait for "Yes, sir", or say your question right after the name and it skips
 - **Its voice:** a natural man's voice, in Egyptian Arabic and English. Choose one of four in Settings and hear it at once.
   Google makes it with your Gemini key, so the answers that are read aloud go there, like the chat. If Google is busy,
   offline or your free quota is used up, the voice of Windows takes over by itself; you can also choose it for good.
-- Spoken questions go to the quickest AI model. Start a typed message with `/smart` for a more careful answer.
+- Spoken questions go to a quick AI model, in Arabic to the one that writes the best Egyptian. Start a typed message with `/smart`
+  for a more careful answer. Which service is asked first is in `.env`: `SMART_ORDER` and `FAST_ORDER`.
 
 ## Controlling the computer
 
@@ -413,10 +418,14 @@ Say or type it, in Arabic or English:
 | Screen and power | "take a screenshot", "اقفل الشاشة", "shut down the laptop" |
 | What you see | "what's on my screen?", "what does this error mean?", "اشرحلي اللي على الشاشة" |
 | Work in a window | "click Save", "scroll down", "close this window", "open Settings and turn on dark mode", "اكتب في الوورد: ...", "دوس على حفظ" |
-| Files, on every drive | "find my physics report and open it", "what is on drive D?", "summarize the lecture in D:\Uni", "move it to the desktop", "how much space is left?" |
+| Files, on every drive | "find my physics report and open it", "what is on drive D?", "summarize the lecture in D:\Uni", "move it to the desktop", "how much space is left?", "what are the biggest files on my laptop?" |
+| Taking it back | "undo that", "no wait, bring it back", "رجعه مكانه" |
 
 - **It does what you order at once,** also moving, renaming and deleting, and shows what it did. Deleted files go to the Recycle
   Bin, and nothing is ever overwritten. It asks first before restart, shutdown and big deletions.
+- **It can take that back.** "Undo that" puts everything from its last order back: moved, renamed, made and deleted files. Say a name,
+  such as "bring back my old notes", to get one file, also one that you deleted yourself, as long as it is in the Recycle Bin.
+- **A name is enough:** "open my control report" works without the folder. If several files have that name, it asks or takes the likeliest.
 - **It can't run commands.** It opens apps from the Start menu only. Programs and scripts among your files are shown in
   their folder, not started.
 - **It can use every folder on every disk and USB stick.** It can look at Windows, installed programs and 9S itself, but

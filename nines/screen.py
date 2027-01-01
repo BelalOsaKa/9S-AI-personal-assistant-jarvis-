@@ -86,6 +86,28 @@ def is_critical(name: str) -> bool:
     return sounds_risky(name, _CRITICAL)
 
 
+# Words people add to the name of a program, which its window doesn't show.
+_EXTRA = {"the", "a", "my", "window", "windows", "app", "application", "program", "microsoft", "google", "mozilla", "adobe",
+          "شباك", "نافذه", "نافذة", "برنامج", "تطبيق"}
+_BROWSERS = {"chrome", "firefox", "msedge", "brave", "opera", "vivaldi"}
+
+
+def find_window(windows: list[Window], wanted: list[str]) -> Window | None:
+    """The window meant by these words: "Microsoft Word", "the browser". The front one, if several fit."""
+    def words(window: Window) -> list[str]:
+        return _words(window.title) + _words(window.program.removesuffix(".exe"))
+    core = [w for w in wanted if w not in _EXTRA]
+    if core and set(core) <= {"browser", "web", "internet", "متصفح", "المتصفح"}:
+        return next((w for w in windows if w.program.removesuffix(".exe").lower() in _BROWSERS), None)
+    for some in (wanted, core):
+        if some and (found := next((w for w in windows if all(x in words(w) for x in some)), None)):
+            return found
+    for some in (wanted, core):  # only then parts of words, as "word" is in "password" too
+        if some and (found := next((w for w in windows if "".join(some) in "".join(words(w))), None)):
+            return found
+    return None
+
+
 class Screen:
     def __init__(self, ui: Windows | None = None, pause: float = 0.5):
         self.ui = ui or Windows()
@@ -180,14 +202,12 @@ class Screen:
         end = max(time.monotonic() + 7, until if set(app) & set(wanted) else 0)
         while True:
             self._check()
-            for window in self.ui.windows():
-                words = _words(window.title) + _words(window.program.removesuffix(".exe"))
-                if all(w in words for w in wanted) or "".join(wanted) in "".join(words):
-                    self._refuse(window)
-                    self.window = window
-                    self._front()
-                    self._wait(self.pause)
-                    return self.read()
+            if window := find_window(self.ui.windows(), wanted):
+                self._refuse(window)
+                self.window = window
+                self._front()
+                self._wait(self.pause)
+                return self.read()
             if time.monotonic() > end:
                 names = ", ".join(self._programs())
                 raise ComputerError(f"no window is called “{name}”. Open now: {names or 'none'}.")
@@ -486,12 +506,10 @@ class Screen:
     def plan_close(self, name: str = "") -> Window:
         if not name:
             return self._target()
-        wanted = _words(name)
-        found = [w for w in self.ui.windows()
-                 if all(x in _words(w.title) + _words(w.program.removesuffix(".exe")) for x in wanted)]
+        found = find_window(self.ui.windows(), _words(name))
         if not found:
             raise ComputerError(f"no open window is called “{name}”.")
-        return found[0]
+        return found
 
     def close(self, window: Window) -> str:
         self._check()

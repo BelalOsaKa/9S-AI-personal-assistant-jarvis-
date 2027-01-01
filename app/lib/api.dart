@@ -240,9 +240,10 @@ class NinesApi {
 
   /// The words in a WAV recording, empty if nobody spoke, and whether 9S was called by name.
   /// [voice] is the natural voice that will read the answer, if any.
-  Future<({String text, bool named})> hear(Uint8List sound, {String voice = ''}) async {
+  /// What was said, if 9S was called by name in it, and if it answers this in Arabic.
+  Future<({String text, bool named, bool arabic})> hear(Uint8List sound, {String voice = ''}) async {
     final data = await _send('POST', '/api/speech', query: {'voice': voice}, sound: sound, timeout: const Duration(seconds: 50));
-    return (text: data['text'] as String, named: data['named'] as bool);
+    return (text: data['text'] as String, named: data['named'] as bool, arabic: data['arabic'] == true);
   }
 
   /// [text] read by a natural voice, while it is being made: 24 kHz, 16 bit, mono.

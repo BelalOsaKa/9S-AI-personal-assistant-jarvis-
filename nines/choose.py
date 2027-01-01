@@ -19,8 +19,8 @@ GROUPS: dict[str, tuple[tuple[str, ...], str]] = {
     "calendar": (("calendar_events", "add_calendar_event", "change_calendar_event", "delete_calendar_event"),
                  "the owner's events, lectures, exams and appointments"),
     "email": (("check_email", "read_email", "send_email"), "read and send Gmail"),
-    "files": (("find_files", "list_folder", "read_file", "open_file", "create_folder", "move_file", "delete_file",
-               "read_document", "list_documents", "connect_folder", "disconnect_folder"), "find, read, open, move, rename and delete files and folders; free space; connect the owner's lecture folders"),
+    "files": (("find_files", "list_folder", "read_file", "open_file", "create_folder", "move_file", "delete_file", "undo",
+               "read_document", "list_documents", "connect_folder", "disconnect_folder"), "find, read, open, move, rename and delete files and folders, and undo that; free space; connect the owner's lecture folders"),
     "computer": (("set_volume", "control_media", "take_screenshot", "computer_power", "look_at_screen"),
                  "volume, music, screenshots, lock and shut down, and seeing the owner's screen"),
     "windows": (("read_screen", "use_window", "click", "type_text", "press_key", "scroll", "close_window"),
@@ -51,9 +51,9 @@ _ABOUT = {
     "files": _any(
         r"connect|disconnect|file|folder|director|document|docs?\b|pdf|download|desktop|drive|disk|partition|usb|flash|storage|space|zip|path|recycle"
         r"|lecture|note|slide|sheet|assignment|homework|book|chapter|section|report|cv\b|resume|presentation|excel|power ?point|word\b"
-        r"|picture|photo|image|find|where|locate|summari|read\b|course|material|syllabus|" + _CHANGE.split("|امسح")[0],
+        r"|picture|photo|image|find|where|locate|summari|read\b|course|material|syllabus|undo|restor|revert|back\b|" + _CHANGE.split("|امسح")[0],
         r"ملف|فايل|فولدر|مجلد|مستند|بي دي اف|تنزيل|داونلود|ديسكتوب|سطح المكتب|بارتشن|بارتيشن|درايف|قرص|فلاش|مساحه|محاضر|مذكر|ملخص|لخص"
-        r"|سلايد|شيت|واجب|كتاب|فصل|شابتر|تقرير|سيره|عرض|صوره|صور|دور|لاقي|هات|فين|اقرا|ماده|منهج|كورس|امسح|احذف|شيل|انقل|غير اسم|سمي"),
+        r"|سلايد|شيت|واجب|كتاب|فصل|شابتر|تقرير|سيره|عرض|صوره|صور|دور|لاقي|هات|فين|اقرا|ماده|منهج|كورس|امسح|احذف|شيل|انقل|غير اسم|سمي|رجع|تراجع"),
     "computer": _any(
         r"volume|sound|loud|quiet|mute|unmute|music|song|track|video|movie|pause|resume|play|skip|next\b|previous|screen|shut|turn (?:off|it)"
         r"|restart|reboot|sleep|lock|computer|laptop|pc\b|battery|error",
