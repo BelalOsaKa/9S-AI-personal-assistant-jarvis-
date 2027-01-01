@@ -94,6 +94,8 @@ class Talk extends ChangeNotifier {
   List<SpokenPart> _rest = const []; // what the natural voice couldn't read
   DateTime _voiceBack = DateTime(0); // until then, don't wait for it
   bool _woken = false; // started by hearing "9S", not by a button
+  bool _sure = false; // and that was clear
+  bool _greeted = false; // and it answered "Yes, sir", so whoever called it is talking to it now
   bool _open = false; // the conversation goes on until the user says that this was all
   bool _following = false; // listening because of that, not because someone called
   int _notForMe = 0; // how often in a row it only heard others, or noise
@@ -232,8 +234,11 @@ class Talk extends ChangeNotifier {
         if (store.driving) unawaited(store.stopWork()); // "9S, stop!"
         _turn++;
         _woken = true;
-        misheard = _following = false;
+        _sure = value == true;
+        _greeted = misheard = _following = false;
         _set(TalkState.listening);
+      case 'greeted':
+        _greeted = true;
       case 'wakeWord': // the microphone was lost for a while, or is back
         wakeWordOn = value! as bool;
         if (!wakeWordOn) {
@@ -246,7 +251,7 @@ class Talk extends ChangeNotifier {
         level = value! as double;
         notifyListeners();
       case 'nothing' when state == TalkState.listening:
-        if (_following) unawaited(port.stopped());
+        if (_following || (_woken && _greeted)) unawaited(port.stopped());
         _open = false;
         _set(TalkState.quiet);
       case 'heard' when state == TalkState.listening:
@@ -276,7 +281,6 @@ class Talk extends ChangeNotifier {
 
   Future<void> _answer(Uint8List sound) async {
     final turn = ++_turn;
-    final openMic = _following;
     _set(TalkState.understanding);
     final String text;
     final bool named, arabic;
@@ -295,16 +299,14 @@ class Talk extends ChangeNotifier {
       return;
     }
     if (turn != _turn) return;
-    // Nobody said "9S", it only sounded like it. A TV must not give orders.
-    if (_woken && !named) {
-      unawaited(port.misheard());
-      if (_open) return _goOn(); // it interrupted 9S in a conversation
-      misheard = true;
-      return _set(TalkState.quiet);
-    }
-    if (_woken) _begin();
+    // The name isn't in the text. Often it only sounded like it, and a TV must not give orders. But the text also loses it
+    // when the owner did call, so after "Yes, sir" or a clear call the AI decides if this was for 9S.
+    final unsure = _woken && !named;
+    if (unsure && (text.isEmpty || !(_greeted || _sure) || (!_open && store.asksForYes))) return _falseAlarm();
+    if (_woken && !unsure) _begin();
     // Only the name: the question comes now.
     if (_woken && text.isEmpty) return listen();
+    final openMic = _following || unsure;
     // "Stop" ends the talk, unless 9S is waiting for a yes or no: then it means no.
     if (text.isEmpty) return openMic ? _notMeant() : _goOn("I beg your pardon, sir, I didn't catch that.");
     if (!store.asksForYes) {
@@ -320,7 +322,16 @@ class Talk extends ChangeNotifier {
         return _speak([SpokenPart(arabic ? 'تحت أمر حضرتك في أي وقت.' : 'Always a pleasure, sir.', arabic: arabic)], turn);
       }
     }
-    await _reply(text, turn, openMic: openMic);
+    await _reply(text, turn, openMic: openMic, unsure: unsure);
+  }
+
+  /// It wasn't called. After "Yes, sir" it lets whoever is there hear that it doesn't listen any more.
+  Future<void> _falseAlarm() async {
+    unawaited(port.misheard());
+    if (_open) return _goOn(); // it interrupted 9S in a conversation
+    if (_greeted) unawaited(port.stopped());
+    misheard = true;
+    _set(TalkState.quiet);
   }
 
   /// Asks something without the microphone, and answers aloud.
@@ -329,7 +340,7 @@ class Talk extends ChangeNotifier {
     await _reply(text, ++_turn);
   }
 
-  Future<void> _reply(String text, int turn, {bool openMic = false}) async {
+  Future<void> _reply(String text, int turn, {bool openMic = false, bool unsure = false}) async {
     _set(TalkState.answering);
     while (store.thinking) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -337,7 +348,8 @@ class Talk extends ChangeNotifier {
     if (turn != _turn) return;
     final reply = await store.send(text, spoken: true, openMic: openMic);
     if (turn != _turn) return;
-    if (store.lastReply?.ignored ?? false) return _notMeant();
+    if (store.lastReply?.ignored ?? false) return unsure && !_open ? _falseAlarm() : _notMeant();
+    if (unsure && !_open) _begin(); // it was called after all
     _notForMe = 0;
     // Told to hide, or that this was all.
     if (reply == null || (store.settings.avatar && store.settings.avatarHidden) || (store.lastReply?.goodbye ?? false)) _open = false;

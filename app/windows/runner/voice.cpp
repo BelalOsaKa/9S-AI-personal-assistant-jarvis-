@@ -365,7 +365,9 @@ void Voice::OnSound(WAVEHDR* buffer) {
       if (ears_.state() != Endpointer::State::kWaiting) {
         greet_in_ = 0;  // the question came already
       } else if (greet_in_ <= count) {
-        Greet(caller_);
+        // Not compared with the loudness of the call: people call loudly and go on quietly.
+        Greet();
+        Send("greeted");
       } else {
         greet_in_ -= count;
       }
@@ -414,31 +416,30 @@ void Voice::OnWake(const WakeWord::Heard& heard) {
   StopSpeaking();
   recording_.assign(recent_.end() - kept, recent_.end());
   const double voice = Endpointer::Loudest(recording_.data(), kept - after);
-  ears_ = Endpointer(0, voice);
+  ears_ = Endpointer(0, voice / 4);  // the order may be much quieter than the call, but the echo of the call isn't one
   ears_.Feed(recording_.data() + (kept - after), after);
   if (ears_.state() == Endpointer::State::kWaiting) {
-    caller_ = voice;
     greet_in_ = after < kPause ? kPause - after : 1;
   }
   listening_ = true;
   open_ = false;
   buffers_ = 0;
-  Send("wake");
+  Send("wake", flutter::EncodableValue(heard.sure));
   CheckEnd();
 }
 
 // ---- listening ----
 
 // "Yes, sir", or a beep. What the microphone hears of it is left out of the recording.
-void Voice::Greet(double voice) {
+void Voice::Greet() {
   greet_in_ = 0;
   if (greets_ && !greeting_wav_.empty() &&
       ::PlaySoundW(reinterpret_cast<LPCWSTR>(greeting_wav_.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT)) {
     deaf_until_ = ::GetTickCount64() + greeting_.size() * 1000 / kRate + kEchoMs;
-    ears_ = Endpointer(0, voice);
+    ears_ = Endpointer();
   } else {
     Beep();
-    ears_ = Endpointer(kBeepMs, voice);
+    ears_ = Endpointer(kBeepMs);
   }
 }
 
@@ -448,7 +449,7 @@ bool Voice::Listen(bool greet) {
   if (!OpenMicrophone()) return false;
   recording_.clear();
   if (greet) {
-    Greet(0);
+    Greet();
   } else {
     Beep();
     ears_ = Endpointer(kBeepMs);

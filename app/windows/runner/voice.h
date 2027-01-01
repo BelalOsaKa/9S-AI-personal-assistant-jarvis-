@@ -54,7 +54,7 @@ class Voice {
 
   bool Listen(bool greet);
   bool GoOn(int seconds);
-  void Greet(double voice);
+  void Greet();
   void FindVoices();
   void CheckEnd();
   void Finish();
@@ -108,7 +108,6 @@ class Voice {
   ULONGLONG deaf_until_ = 0;  // the time until which sound is ignored, while it says that
   size_t greet_in_ = 0;   // samples until it answers to its name, if no question follows
   ULONGLONG strict_until_ = 0;  // after a mistake: people are talking, so only a sure "9S" counts
-  double caller_ = 0;     // how loud the name was
   bool open_ = false;     // the conversation goes on: nobody called it for this
   double talker_ = 0;     // how loud the last order was, so a TV further away isn't taken for the owner
 

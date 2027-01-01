@@ -542,6 +542,35 @@ void main() {
       expect(talk.state, TalkState.quiet);
     });
 
+    test('after "Yes, sir" the order counts, even if its name got lost in the text', () async {
+      api.named = false;
+      for (final (sure, greeted) in [(false, true), (true, false)]) {
+        api.received.clear();
+        port.event('wake', sure);
+        if (greeted) port.event('greeted');
+        await say('open spotify');
+        expect((api.received.lastOrNull, api.openMics.last), ('open spotify', true)); // the AI decides if it was meant
+        port.event('spoken');
+        await settle();
+        expect(talk.state, TalkState.listening); // a conversation like any other
+        await talk.stop();
+      }
+      // It was the TV: falling notes, and no conversation.
+      api.ignores = true;
+      port.event('wake', false);
+      port.event('greeted');
+      await say('and now the weather');
+      expect([talk.state, talk.misheard], [TalkState.quiet, true]);
+      expect(port.calls, containsAllInOrder(['misheard', 'stopped']));
+      api.ignores = false;
+      // Nobody said anything after "Yes, sir".
+      port.calls.clear();
+      port.event('wake', true);
+      port.event('greeted');
+      port.event('nothing');
+      expect([talk.state, port.calls.last], [TalkState.quiet, 'stopped']);
+    });
+
     test('only being told to stop ends it, not every order with those letters in it', () async {
       for (final order in [
         'ابعت الملف بسرعة',

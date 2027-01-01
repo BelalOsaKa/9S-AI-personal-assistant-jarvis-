@@ -392,10 +392,11 @@ To call it by name, turn on **Answer when I say "9S"** in Settings. Say the name
 Then wait for "Yes, sir", or say your question right after the name and it skips that.
 
 - Pause a moment before the name. An Arabic accent is fine. The shortcut never misses.
-- It may answer "Yes, sir" by mistake when people talk nearby. If nobody said its name it ignores the rest, and is
-  stricter for two minutes.
+- It may answer "Yes, sir" by mistake when people talk nearby. If its name isn't in the text of what it heard, the AI decides
+  if it was for 9S. If not, it plays two falling notes, ignores the rest, and is stricter for two minutes.
+- After "Yes, sir" you can talk more quietly than you called.
 - Listening for the name happens on your computer. After that, or after the shortcut, what you say is sent to Google
-  or Groq to become text, so don't say passwords. If the name wasn't really said, 9S ignores the text.
+  or Groq to become text, so don't say passwords. After "Yes, sir" that text also goes to the AI that answers you.
 - Critical actions still need your yes. In a conversation you can say it aloud. A much quieter voice, such as a TV further away,
   isn't listened to, but someone next to you could say it too.
 - **Hearing you:** your words are written down by Google's speech model, which knows Egyptian Arabic mixed with English. It is
